@@ -1,5 +1,5 @@
 /**
- * @module @pdm-tools/core/assets/resolver
+ * @module @pmd-tools/core/assets/resolver
  *
  * Extracts, validates, and resolves `%PMD:asset` sections (`utf8` and `base64` encodings)
  * into browser-compatible data URLs, decoded bytes, and `FontFace` descriptors without DOM calls.
@@ -25,7 +25,7 @@ export interface ResolvedAsset {
 /**
  * Descriptor used by UI Shadow DOM renderers to register embedded TTF/OTF fonts via `FontFace`.
  *
- * @Purpose Bridges `@pdm-tools/core` asset resolution with browser `FontFace` registration without importing DOM types.
+ * @Purpose Bridges `@pmd-tools/core` asset resolution with browser `FontFace` registration without importing DOM types.
  * @Invariants `sourceCssUrl` is a `url(...)` data URI for the decoded font bytes.
  */
 export interface PmdFontFaceDescriptor {

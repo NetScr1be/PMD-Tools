@@ -1,5 +1,5 @@
 /**
- * @module @pdm-tools/core/serializer/write
+ * @module @pmd-tools/core/serializer/write
  *
  * Byte-preserving round-trip serializer (`REQ-CORE-02`) and immutable AST
  * state-transition helpers for Portable Markdown (`.pmd` 0.1) documents.

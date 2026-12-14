@@ -1,5 +1,5 @@
 /**
- * @module @pdm-tools/obsidian-plugin/views/PmdView
+ * @module @pmd-tools/obsidian-plugin/views/PmdView
  *
  * Three-mode Obsidian `TextFileView` for `.pmd` documents:
  * Author Mode (default), Basic Layout Preview Mode, and Raw Container Mode.
@@ -16,7 +16,7 @@ import {
   type PmdMetaEntry,
   type PmdParseError,
   type PmdWarningCode,
-} from '@pdm-tools/core';
+} from '@pmd-tools/core';
 import { renderPmdShadowPreview } from '../render/Preview.js';
 
 /**

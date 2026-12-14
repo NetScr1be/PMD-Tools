@@ -1,5 +1,5 @@
 /**
- * @module @pdm-tools/core/logging/logger
+ * @module @pmd-tools/core/logging/logger
  *
  * Pure Web-API in-memory and console operational logger conforming to
  * DOC-STANDARD-001 timestamp and provenance rules without Node `fs` dependencies.

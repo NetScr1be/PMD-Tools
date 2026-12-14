@@ -1,5 +1,5 @@
 /**
- * @module @pdm-tools/core/hooks/auth
+ * @module @pmd-tools/core/hooks/auth
  *
  * Structural authentication and cryptographic signing hook contracts (`REQ-CORE-04`).
  * In `v0.1.0-alpha`, all execution uses `NoOpAuthProvider` with zero network calls.

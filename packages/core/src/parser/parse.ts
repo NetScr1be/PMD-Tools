@@ -1,5 +1,5 @@
 /**
- * @module @pdm-tools/core/parser/parse
+ * @module @pmd-tools/core/parser/parse
  *
  * Strict UTF-8 Portable Markdown (PMD 0.1) container parser following `docs/pmd-spec/SPEC.md`.
  * Preserves exact `rawSlice` substrings for lossless round-trip serialization (`REQ-CORE-02`).

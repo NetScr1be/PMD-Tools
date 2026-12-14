@@ -1,5 +1,5 @@
 /**
- * @module @pdm-tools/core/ast/types
+ * @module @pmd-tools/core/ast/types
  *
  * Immutable AST, section node definitions, error models, and warning codes
  * for Portable Markdown (PMD 0.1) containers.
@@ -71,7 +71,7 @@ export type PmdErrorCode =
   | 'UNESCAPED_MARKER_IN_CONTENT';
 
 /**
- * Structured parse/validation error returned by `@pdm-tools/core`.
+ * Structured parse/validation error returned by `@pmd-tools/core`.
  *
  * @Purpose Enables UI adapters to lock into Read-Only Diagnostic Mode with exact line context.
  * @Invariants `line` is 1-based when anchored to a specific line in the `.pmd` input.

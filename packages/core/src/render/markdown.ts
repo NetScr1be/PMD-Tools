@@ -1,5 +1,5 @@
 /**
- * @module @pdm-tools/core/render/markdown
+ * @module @pmd-tools/core/render/markdown
  *
  * Lightweight, zero-DOM-dependency PMD 0.1 Markdown-to-HTML parser, XSS sanitizer,
  * and Shadow DOM CSS helper for Alpha Basic Layout Preview.
@@ -680,7 +680,7 @@ mark {
 /**
  * Builds the complete isolated Shadow DOM HTML/CSS markup for a `PmdDocument`.
  *
- * @Purpose Centralizes Shadow DOM preview markup/style generation in `@pdm-tools/core` without DOM globals.
+ * @Purpose Centralizes Shadow DOM preview markup/style generation in `@pmd-tools/core` without DOM globals.
  * @Invariants Applies `:host { all: initial }` reset, resolves `asset:<id>`, and sanitizes HTML/CSS.
  * @Parameters `pmdDoc` Parsed `PmdDocument`; `warnings` Active transition warnings.
  * @FailureModes Renders inline asset error message when an embedded asset cannot be decoded.

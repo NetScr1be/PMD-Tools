@@ -1,5 +1,5 @@
 /**
- * @module @pdm-tools/obsidian-plugin/render/Preview
+ * @module @pmd-tools/obsidian-plugin/render/Preview
  *
  * Sandboxed Shadow DOM renderer (`attachShadow({ mode: 'open' })`) for
  * Portable Markdown Basic Layout Preview inside Obsidian Desktop & Mobile.
@@ -10,7 +10,7 @@ import {
   extractFontFaceDescriptors,
   type PmdDocument,
   type PmdWarningCode,
-} from '@pdm-tools/core';
+} from '@pmd-tools/core';
 
 /**
  * Options controlling Alpha Basic Layout Preview rendering.
@@ -27,7 +27,7 @@ export interface PreviewRenderOptions {
  * Renders a `PmdDocument` into an isolated Shadow DOM root on `hostElement`.
  *
  * @Purpose Enforces Gate G-04 style isolation, resolves `asset:<id>` media/fonts, and shows Alpha status badges.
- * @Invariants Creates or reuses an `open` ShadowRoot; delegates markup sanitization to `@pdm-tools/core`.
+ * @Invariants Creates or reuses an `open` ShadowRoot; delegates markup sanitization to `@pmd-tools/core`.
  * @Parameters `hostElement` Container DOM element; `options` Parsed document and active warnings.
  * @FailureModes Reports asset decode errors inline inside the Shadow DOM without throwing.
  */
