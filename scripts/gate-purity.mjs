@@ -177,7 +177,7 @@ function auditFile(filePath, forbidDom) {
       isValueReference(node)
     ) {
       const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
-      violations.push(`${filePath}:${line + 1}: forbidden global "${node.text}" in @pdm-tools/core`);
+      violations.push(`${filePath}:${line + 1}: forbidden global "${node.text}" in @pmd-tools/core`);
     }
     ts.forEachChild(node, (child) => visit(child, nextScope));
   }

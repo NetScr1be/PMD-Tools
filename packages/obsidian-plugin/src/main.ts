@@ -1,12 +1,12 @@
 /**
- * @module @pdm-tools/obsidian-plugin/main
+ * @module @pmd-tools/obsidian-plugin/main
  *
  * Cross-platform Obsidian Desktop & Mobile plugin entrypoint (`isDesktopOnly: false`).
  * Registers `.pmd` files with `PmdView`.
  */
 
 import { Plugin } from 'obsidian';
-import { createLogger } from '@pdm-tools/core';
+import { createLogger } from '@pmd-tools/core';
 import { PMD_VIEW_TYPE, PmdView } from './views/PmdView.js';
 
 const logger = createLogger('obsidian-plugin', 'v0.1.0-alpha');

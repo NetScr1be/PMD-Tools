@@ -7,7 +7,7 @@ import {
   sanitizeHtmlFragment,
 } from '../src/index.js';
 
-describe('@pdm-tools/core markdown sanitizer, logger & auth hooks', () => {
+describe('@pmd-tools/core markdown sanitizer, logger & auth hooks', () => {
   it('escapes raw HTML and strips dangerous tags and on* handlers', () => {
     const body = [
       '# Title {#top}',

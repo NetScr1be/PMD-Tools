@@ -1,5 +1,5 @@
 /**
- * Minimal standard Web API ambient declarations for `@pdm-tools/core` (`REQ-CORE-01`).
+ * Minimal standard Web API ambient declarations for `@pmd-tools/core` (`REQ-CORE-01`).
  * Allows `TextEncoder`, `TextDecoder`, and `console` while keeping DOM (`window`, `document`)
  * and Node.js globals excluded from `packages/core/tsconfig.json`.
  */

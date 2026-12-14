@@ -10,7 +10,7 @@ import {
 
 const SAMPLES_DIR = path.resolve('docs/pmd-spec/samples');
 
-describe('@pdm-tools/core assets resolver', () => {
+describe('@pmd-tools/core assets resolver', () => {
   it('resolves utf8 SVG, base64 PNG, and TTF fonts from report.pmd', () => {
     const raw = fs.readFileSync(path.join(SAMPLES_DIR, 'report.pmd'), 'utf8');
     const parsed = parseDocument(raw);

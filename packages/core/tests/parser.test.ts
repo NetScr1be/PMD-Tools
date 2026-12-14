@@ -6,7 +6,7 @@ import { parseDocument } from '../src/index.js';
 const SAMPLES_DIR = path.resolve('docs/pmd-spec/samples');
 const INVALID_DIR = path.join(SAMPLES_DIR, 'invalid');
 
-describe('@pdm-tools/core parseDocument()', () => {
+describe('@pmd-tools/core parseDocument()', () => {
   it.each(['minimal.pmd', 'article.pmd', 'form.pmd', 'invoice.pmd', 'report.pmd'])(
     'parses valid upstream sample %s cleanly',
     (sampleName) => {

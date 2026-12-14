@@ -1,8 +1,8 @@
-# Master Seed & Technical Specification: `PDM-Tools` (Portable Markdown Suite)
+# Master Seed & Technical Specification: `PMD-Tools` (Portable Markdown Suite)
 **Document ID:** `SPEC-PMD-TOOLS-001`  
 **Version:** `0.1.0-alpha` (First-to-Market Basic Layout & Core Functionality)  
 **Target Timeline:** 10–14 Days (Alpha Sprint)  
-**Repository:** `github.com/<owner>/pdm-tools`  
+**Repository:** `github.com/<owner>/pmd-tools`  
 **Hosting & CI:** GitHub Monorepo + GitHub Releases + GitHub Pages  
 **Licensing Model:** Dual License — GNU AGPL-3.0 (Open Source) / Commercial License (`COMMERCIAL-LICENSE.md`)  
 **Target Platforms:** Unified Single Codebase — Obsidian Desktop + Mobile (`isDesktopOnly: false`) & Offline-First PWA Editor  
@@ -22,10 +22,10 @@
 * **User Base & Scale:** Estimated at **5 to 10 million users**, supported by over **2,700 community plugins**. Top workflow plugins routinely exceed **1 million to 1.5 million downloads**.
 * **Single-Codebase Desktop + Mobile Execution:**
   * Obsidian loads the exact same compiled `main.js` bundle on desktop and mobile when `"isDesktopOnly": false` is declared in `manifest.json`.
-  * **Hard Constraint (`REQ-CORE-01`):** To guarantee single-codebase mobile compatibility, neither `@pdm-tools/core` nor `@pdm-tools/obsidian-plugin` may import Node.js or Electron built-ins (`fs`, `path`, `crypto`, `buffer`, `os`). All file I/O routes through Obsidian's cross-platform `Vault` / `TextFileView` APIs, and all hashing/cryptography uses standard Web APIs (`TextEncoder`, `SubtleCrypto`).
+  * **Hard Constraint (`REQ-CORE-01`):** To guarantee single-codebase mobile compatibility, neither `@pmd-tools/core` nor `@pmd-tools/obsidian-plugin` may import Node.js or Electron built-ins (`fs`, `path`, `crypto`, `buffer`, `os`). All file I/O routes through Obsidian's cross-platform `Vault` / `TextFileView` APIs, and all hashing/cryptography uses standard Web APIs (`TextEncoder`, `SubtleCrypto`).
 * **Monetization & Commercial Licensing Strategy:**
   * **Open-Source Tier (GNU AGPL-3.0):** Free for individual users, open-source projects, and non-proprietary usage. Any organization modifying or embedding the codebase into proprietary or network-hosted software must open-source their derivative work under AGPL-3.0 or acquire a Commercial License.
-  * **Commercial Tier (Proprietary Commercial License):** Sold directly to enterprises, legal/governance teams, and SaaS vendors embedding `@pdm-tools/core`, custom signing workflows, or white-label `.pmd` tooling into closed-source environments. (Requires Contributor License Agreements [CLAs] for external PRs to preserve sole commercial relicensing rights.)
+  * **Commercial Tier (Proprietary Commercial License):** Sold directly to enterprises, legal/governance teams, and SaaS vendors embedding `@pmd-tools/core`, custom signing workflows, or white-label `.pmd` tooling into closed-source environments. (Requires Contributor License Agreements [CLAs] for external PRs to preserve sole commercial relicensing rights.)
   * **In-App Support (`fundingUrl`):** `manifest.json` points `"fundingUrl"` to **PayPal** (`https://paypal.me/<handle>`) to surface a native **Support** button inside Obsidian's Community Plugin directory.
 
 ### 1.3 Convergence Analysis, Use Cases & Addressable Market
@@ -58,7 +58,7 @@ To ship first while preserving architectural integrity for `v0.2.0+`, Alpha (`v0
   * **Basic Layout Preview:** Sandboxed Shadow DOM rendering of `%PMD:body` Markdown, `%PMD:meta` header card, embedded Base64 image resolution (`%PMD:asset`), and basic `%PMD:style` CSS variable/rule application.
 
 ### 2.2 Normative Rule on Unhandled Sections (`REQ-CORE-05`)
-For any PMD 0.1 / 0.2 section or capability listed as **Not Handled in Alpha**, `@pdm-tools/core` `MUST` classify the section as an **Opaque Preserved Block**:
+For any PMD 0.1 / 0.2 section or capability listed as **Not Handled in Alpha**, `@pmd-tools/core` `MUST` classify the section as an **Opaque Preserved Block**:
 * It `MUST NOT` crash, strip, reformat, or mutate the section's raw bytes on save (`isDirty` remains `false`).
 * UI clients (`obsidian-plugin` and `pwa-editor`) `MUST` display a non-blocking status pill (`"Preserved (Read-Only in Alpha)"`) rather than silent omission or broken controls.
 
@@ -79,14 +79,14 @@ For any PMD 0.1 / 0.2 section or capability listed as **Not Handled in Alpha**, 
 
 ## Part 3: Technical Framework & Monorepo Architecture
 
-All code, issues, CI workflows, Obsidian release artifacts, and PWA hosting live in a single **GitHub Monorepo** (`pdm-tools`), enforcing strict separation between the core engine and UI adapters:
+All code, issues, CI workflows, Obsidian release artifacts, and PWA hosting live in a single **GitHub Monorepo** (`pmd-tools`), enforcing strict separation between the core engine and UI adapters:
 
 ```text
-pdm-tools/
+pmd-tools/
 ├── docs/
 │   └── SPEC-PMD-TOOLS-001.md        # Master Seed & Technical Specification
 ├── packages/
-│   ├── core/                        # @pdm-tools/core (Pure Web-API TypeScript)
+│   ├── core/                        # @pmd-tools/core (Pure Web-API TypeScript)
 │   │   ├── src/
 │   │   │   ├── ast/types.ts         # Immutable AST & section node definitions
 │   │   │   ├── parser/parse.ts      # UTF-8 tokenizer & section boundary parser
@@ -95,14 +95,14 @@ pdm-tools/
 │   │   │   ├── hooks/auth.ts        # IdentityProvider & DocumentSigner interfaces
 │   │   │   └── index.ts             # Public barrel export
 │   │   └── tests/                   # Golden-file round-trip & corrupt input tests
-│   ├── obsidian-plugin/             # @pdm-tools/obsidian-plugin
+│   ├── obsidian-plugin/             # @pmd-tools/obsidian-plugin
 │   │   ├── src/
 │   │   │   ├── main.ts              # Plugin lifecycle & .pmd extension registration
 │   │   │   ├── views/PmdView.ts     # TextFileView (Edit / Basic Preview / Raw modes)
 │   │   │   └── render/Preview.ts    # Shadow DOM sandboxed preview renderer
 │   │   ├── manifest.json            # isDesktopOnly: false, fundingUrl: PayPal
 │   │   └── styles.css               # Scoped Obsidian workspace UI styles
-│   └── pwa-editor/                  # @pdm-tools/pwa-editor (PWA Factory Shell)
+│   └── pwa-editor/                  # @pmd-tools/pwa-editor (PWA Factory Shell)
 │       ├── public/
 │       │   ├── manifest.webmanifest # Relative paths for GitHub Pages subpath
 │       │   └── sw.js                # Offline-first cache-first Service Worker
@@ -119,7 +119,7 @@ pdm-tools/
 └── COMMERCIAL-LICENSE.md            # Commercial relicensing terms & contact
 ```
 
-### 3.1 Core Engine Specification (`@pdm-tools/core`)
+### 3.1 Core Engine Specification (`@pmd-tools/core`)
 * **Runtime Purity (`REQ-CORE-01`):** Zero Node.js built-ins (`fs`, `path`, `crypto`, `buffer`, `os`) and zero DOM dependencies (`window`, `document`). Uses strictly standard ECMAScript + Web APIs (`Uint8Array`, `TextEncoder`, `TextDecoder`, `crypto.subtle`).
 * **Lossless Section Preservation (`REQ-CORE-02`):**
 
@@ -147,15 +147,15 @@ export interface PmdSection {
 * **Fail-Safe Error Handling (`REQ-CORE-03`):** Missing `%PMD-0.1` opening magic, missing `%PMD:end` closing marker, or malformed section headers `MUST` return `Result.Err(PmdParseError)` and lock UI views into **Read-Only Diagnostic Mode** with save disabled.
 * **Alpha Auth & Signing Hooks (`REQ-CORE-04`):** Exports `IdentityProvider` and `DocumentSigner` interfaces alongside `NoOpAuthProvider` (`authenticated: false`, `mode: 'alpha-local'`). `serializeDocument()` accepts an optional `DocumentSigner` hook before writing `%PMD:end`.
 
-### 3.2 Obsidian Plugin (`@pdm-tools/obsidian-plugin`) (`REQ-OBS-01`)
+### 3.2 Obsidian Plugin (`@pmd-tools/obsidian-plugin`) (`REQ-OBS-01`)
 * **Manifest Compliance:** `id`: `"portable-markdown"` (no `"obsidian"` substring), `isDesktopOnly`: `false`, `fundingUrl`: `"https://paypal.me/<handle>"`.
 * **Three-Mode `TextFileView` (`PmdView.ts`):**
   1. **Author Mode (Default):** Edits `%PMD:meta` and `%PMD:body` cleanly while isolating Base64 `%PMD:asset` payloads in memory.
   2. **Basic Layout Preview Mode:** Renders `%PMD:meta`, `%PMD:body`, Base64 `%PMD:asset` images, and `%PMD:style` inside an isolated **Shadow DOM** root (`attachShadow({ mode: 'open' })`).
   3. **Raw Container Mode:** Read-only inspection of the raw UTF-8 `.pmd` stream.
 
-### 3.3 PWA Factory Editor (`@pdm-tools/pwa-editor`) (`REQ-PWA-01`)
-* **GitHub Pages Hosting:** Configured with relative asset paths (`./`) so the app runs cleanly at `https://<owner>.github.io/pdm-tools/`.
+### 3.3 PWA Factory Editor (`@pmd-tools/pwa-editor`) (`REQ-PWA-01`)
+* **GitHub Pages Hosting:** Configured with relative asset paths (`./`) so the app runs cleanly at `https://<owner>.github.io/pmd-tools/`.
 * **Storage Pipeline:** Browser File System Access API (`showOpenFilePicker`) with `<input type="file">` / Blob download fallback + **IndexedDB** crash-recovery snapshots.
 * **Alpha Auth Slot:** Mounts `AuthSlot` initialized to `NoOpAuthProvider` with zero login walls in Alpha.
 
@@ -178,7 +178,7 @@ Every file `MUST` contain a top-level module purpose header, and every exported 
 
 ## Part 5: 12-Day Execution Schedule (Alpha Sprint)
 
-* **Days 1–4 (`@pdm-tools/core`):** Implement AST types, UTF-8 section parser, byte-preserving serializer, Base64 asset resolver, `NoOpAuthProvider` hooks, and Gate **G-01 / G-02 / G-06** tests.
-* **Days 5–8 (`@pdm-tools/obsidian-plugin`):** Scaffold `esbuild` plugin, implement `PmdView` (Author / Basic Layout Preview / Raw modes), Shadow DOM renderer, mobile viewport CSS, and Gate **G-03 / G-04** checks.
-* **Days 9–11 (`@pdm-tools/pwa-editor`):** Scaffold PWA Factory shell, Service Worker, IndexedDB + File System Access storage, shared Shadow DOM preview, and Gate **G-05** offline test.
+* **Days 1–4 (`@pmd-tools/core`):** Implement AST types, UTF-8 section parser, byte-preserving serializer, Base64 asset resolver, `NoOpAuthProvider` hooks, and Gate **G-01 / G-02 / G-06** tests.
+* **Days 5–8 (`@pmd-tools/obsidian-plugin`):** Scaffold `esbuild` plugin, implement `PmdView` (Author / Basic Layout Preview / Raw modes), Shadow DOM renderer, mobile viewport CSS, and Gate **G-03 / G-04** checks.
+* **Days 9–11 (`@pmd-tools/pwa-editor`):** Scaffold PWA Factory shell, Service Worker, IndexedDB + File System Access storage, shared Shadow DOM preview, and Gate **G-05** offline test.
 * **Day 12 (Release & Outreach):** Tag `v0.1.0-alpha` on GitHub, publish GitHub Release artifacts + GitHub Pages PWA, submit PR to `obsidian-releases`, and send the live spec + working demo link to Wietse Wind (`@WietseWind`).

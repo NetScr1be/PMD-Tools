@@ -1,7 +1,7 @@
 /**
- * @module @pdm-tools/core
+ * @module @pmd-tools/core
  *
- * Public barrel export for `@pdm-tools/core` (`v0.1.0-alpha`).
+ * Public barrel export for `@pmd-tools/core` (`v0.1.0-alpha`).
  * Pure ECMAScript + Web-API Portable Markdown container engine (`REQ-CORE-01`).
  */
 

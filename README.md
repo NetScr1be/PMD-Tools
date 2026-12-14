@@ -1,18 +1,18 @@
-# PDM-Tools (Portable Markdown Suite)
+# PMD-Tools (Portable Markdown Suite)
 
 **Version:** `0.1.0-alpha`  
 **Specification:** [docs/SPEC-PMD-TOOLS-001.md](docs/SPEC-PMD-TOOLS-001.md) & [docs/pmd-spec/SPEC.md](docs/pmd-spec/SPEC.md)  
 **Licensing:** Dual License — GNU AGPL-3.0 ([LICENSE](LICENSE)) / Commercial License ([COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md))
 
-`PDM-Tools` is a single-codebase, offline-first authoring and basic preview suite for **Portable Markdown (`.pmd`)**, a single-file UTF-8 plain-text document container format framed by `%PMD-0.1` and `%PMD:end`.
+`PMD-Tools` is a single-codebase, offline-first authoring and basic preview suite for **Portable Markdown (`.pmd`)**, a single-file UTF-8 plain-text document container format framed by `%PMD-0.1` and `%PMD:end`.
 
 ---
 
 ## Monorepo Packages
 
-* **`packages/core` (`@pdm-tools/core`)**: Pure Web-API TypeScript container parser, byte-preserving round-trip serializer, immutable AST state-transition helpers, `utf8`/`base64` asset resolver, zero-DOM Markdown sanitizer, and stubbed auth/signing hooks. Zero Node.js or DOM dependencies (`REQ-CORE-01`).
-* **`packages/obsidian-plugin` (`@pdm-tools/obsidian-plugin`)**: Cross-platform Obsidian Desktop + Mobile plugin (`isDesktopOnly: false`, plugin ID `portable-markdown`) providing Author, Basic Layout Preview (Shadow DOM), and Raw Container modes.
-* **`packages/pwa-editor` (`@pdm-tools/pwa-editor`)**: Offline-first GitHub Pages PWA editor using relative `./` paths, cache-first Service Worker, File System Access API + IndexedDB snapshots, and `NoOpAuthProvider`.
+* **`packages/core` (`@pmd-tools/core`)**: Pure Web-API TypeScript container parser, byte-preserving round-trip serializer, immutable AST state-transition helpers, `utf8`/`base64` asset resolver, zero-DOM Markdown sanitizer, and stubbed auth/signing hooks. Zero Node.js or DOM dependencies (`REQ-CORE-01`).
+* **`packages/obsidian-plugin` (`@pmd-tools/obsidian-plugin`)**: Cross-platform Obsidian Desktop + Mobile plugin (`isDesktopOnly: false`, plugin ID `portable-markdown`) providing Author, Basic Layout Preview (Shadow DOM), and Raw Container modes.
+* **`packages/pwa-editor` (`@pmd-tools/pwa-editor`)**: Offline-first GitHub Pages PWA editor using relative `./` paths, cache-first Service Worker, File System Access API + IndexedDB snapshots, and `NoOpAuthProvider`.
 
 ---
 

@@ -1,5 +1,5 @@
 {
-  "name": "@pdm-tools/obsidian-plugin",
+  "name": "@pmd-tools/obsidian-plugin",
   "version": "0.1.0-alpha",
   "private": true,
   "type": "module",
@@ -9,6 +9,6 @@
     "build": "node esbuild.config.mjs"
   },
   "dependencies": {
-    "@pdm-tools/core": "0.1.0-alpha"
+    "@pmd-tools/core": "0.1.0-alpha"
   }
 }

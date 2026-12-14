@@ -1,5 +1,5 @@
 /**
- * Build script for `@pdm-tools/obsidian-plugin`.
+ * Build script for `@pmd-tools/obsidian-plugin`.
  * Bundles a single cross-platform `main.js` (`platform: 'browser'`) and emits `.sha256` companions.
  */
 import { execFileSync } from 'node:child_process';

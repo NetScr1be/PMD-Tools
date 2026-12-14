@@ -1,5 +1,5 @@
 {
-  "name": "pdm-tools",
+  "name": "pmd-tools",
   "version": "0.1.0-alpha",
   "private": true,
   "type": "module",
@@ -10,7 +10,7 @@
   ],
   "scripts": {
     "build": "npm run build --workspaces --if-present",
-    "typecheck": "npm run build -w @pdm-tools/core && npm run typecheck --workspaces --if-present",
+    "typecheck": "npm run build -w @pmd-tools/core && npm run typecheck --workspaces --if-present",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "verify:purity": "node scripts/gate-purity.mjs",

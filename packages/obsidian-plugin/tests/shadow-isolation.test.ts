@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseDocument, updateBodySection } from '@pdm-tools/core';
+import { parseDocument, updateBodySection } from '@pmd-tools/core';
 import { renderPmdShadowPreview } from '../src/render/Preview.js';
 
 class FakeShadowRoot {
