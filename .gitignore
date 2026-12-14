@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+.playwright-report/
+test-results/
+packages/*/dist/
+packages/obsidian-plugin/main.js
+packages/obsidian-plugin/main.js.map
+packages/obsidian-plugin/*.sha256
+*.tsbuildinfo
+.DS_Store
+logs/

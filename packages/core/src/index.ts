@@ -1,0 +1,62 @@
+/**
+ * @module @pdm-tools/core
+ *
+ * Public barrel export for `@pdm-tools/core` (`v0.1.0-alpha`).
+ * Pure ECMAScript + Web-API Portable Markdown container engine (`REQ-CORE-01`).
+ */
+
+export {
+  PMD_SECTION_ORDER,
+  Result,
+  type PmdAssetHeader,
+  type PmdDocument,
+  type PmdErrorCode,
+  type PmdMetaEntry,
+  type PmdParseError,
+  type PmdSection,
+  type PmdSectionKind,
+  type PmdTransitionResult,
+  type PmdWarningCode,
+} from './ast/types.js';
+
+export { parseDocument } from './parser/parse.js';
+
+export {
+  serializeDocument,
+  updateBodySection,
+  updateMetaSection,
+} from './serializer/write.js';
+
+export {
+  decodeBase64Strict,
+  encodeBase64,
+  extractFontFaceDescriptors,
+  resolveAssets,
+  type PmdFontFaceDescriptor,
+  type ResolvedAsset,
+} from './assets/resolver.js';
+
+export {
+  createAlphaAuthSlot,
+  NoOpAuthProvider,
+  type AuthSlot,
+  type DocumentSigner,
+  type IdentityProvider,
+  type IdentityState,
+} from './hooks/auth.js';
+
+export {
+  createLogger,
+  formatOperationalTimestamp,
+  type LogEntry,
+  type LogLevel,
+  type PmdLogger,
+} from './logging/logger.js';
+
+export {
+  buildShadowPreviewContent,
+  escapeHtml,
+  preparePreviewStylesheet,
+  renderPmdBodyToHtml,
+  sanitizeHtmlFragment,
+} from './render/markdown.js';

@@ -1,0 +1,740 @@
+/**
+ * @module @pdm-tools/core/render/markdown
+ *
+ * Lightweight, zero-DOM-dependency PMD 0.1 Markdown-to-HTML parser, XSS sanitizer,
+ * and Shadow DOM CSS helper for Alpha Basic Layout Preview.
+ */
+
+import { resolveAssets, type ResolvedAsset } from '../assets/resolver.js';
+import type { PmdDocument, PmdWarningCode } from '../ast/types.js';
+
+interface ParsedAttributes {
+  readonly id?: string;
+  readonly classes: readonly string[];
+  readonly attrs: Readonly<Record<string, string>>;
+}
+
+const SAFE_ELEMENT_NAME_RE = /^[a-z][a-z0-9-]*$/;
+const DANGEROUS_TAG_RE = /<\/?(?:script|iframe|object|embed)\b[^>]*>/gi;
+const DANGEROUS_PAIRED_TAG_RE = /<(script|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+const EVENT_ATTR_RE = /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+
+/**
+ * Escapes HTML special characters to ensure raw HTML in `%PMD:body` renders as plain text (`SPEC.md` §3.6).
+ *
+ * @Purpose Prevents HTML/script injection from untrusted `.pmd` text.
+ * @Invariants Escapes `&`, `<`, `>`, `"`, and `'`.
+ * @Parameters `text` Raw plain-text string.
+ * @FailureModes None.
+ */
+export function escapeHtml(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+/**
+ * Strips `<script>`, `<iframe>`, `<object>`, `<embed>`, and `on*` event attributes from HTML fragments.
+ *
+ * @Purpose Defense-in-depth XSS sanitization for Shadow DOM preview rendering without DOM globals (`REQ-CORE-01`).
+ * @Invariants Removes dangerous elements and inline event handler attributes across nested/repeated patterns.
+ * @Parameters `html` Generated or external HTML fragment string.
+ * @FailureModes None.
+ */
+export function sanitizeHtmlFragment(html: string): string {
+  let current = html;
+  let previous = '';
+  while (current !== previous) {
+    previous = current;
+    current = current
+      .replace(DANGEROUS_PAIRED_TAG_RE, '')
+      .replace(DANGEROUS_TAG_RE, '')
+      .replace(EVENT_ATTR_RE, '');
+  }
+  return current;
+}
+
+/**
+ * Parses a PMD attribute block `{#id .class key=val key="quoted"}`.
+ */
+function parseAttributes(raw: string): ParsedAttributes {
+  let id: string | undefined;
+  const classes: string[] = [];
+  const attrs: Record<string, string> = {};
+  const trimmed = raw.trim();
+  let i = 0;
+
+  while (i < trimmed.length) {
+    while (i < trimmed.length && /\s/.test(trimmed[i] ?? '')) {
+      i += 1;
+    }
+    if (i >= trimmed.length) {
+      break;
+    }
+
+    const ch = trimmed[i]!;
+    if (ch === '#' || ch === '.') {
+      i += 1;
+      let token = '';
+      while (i < trimmed.length && !/\s/.test(trimmed[i]!)) {
+        token += trimmed[i];
+        i += 1;
+      }
+      if (ch === '#' && token.length > 0 && !id) {
+        id = token;
+      } else if (ch === '.' && token.length > 0) {
+        classes.push(token);
+      }
+      continue;
+    }
+
+    let key = '';
+    while (i < trimmed.length && !/[\s=]/.test(trimmed[i]!)) {
+      key += trimmed[i];
+      i += 1;
+    }
+    if (trimmed[i] === '=') {
+      i += 1;
+      let val = '';
+      if (trimmed[i] === '"') {
+        i += 1;
+        while (i < trimmed.length && trimmed[i] !== '"') {
+          if (trimmed[i] === '\\' && i + 1 < trimmed.length) {
+            val += trimmed[i + 1];
+            i += 2;
+          } else {
+            val += trimmed[i];
+            i += 1;
+          }
+        }
+        if (trimmed[i] === '"') {
+          i += 1;
+        }
+      } else {
+        while (i < trimmed.length && !/\s/.test(trimmed[i]!)) {
+          val += trimmed[i];
+          i += 1;
+        }
+      }
+      if (key.length > 0) {
+        attrs[key] = val;
+      }
+    }
+  }
+
+  return { id, classes, attrs };
+}
+
+/**
+ * Formats safe `id`, `class`, and `lang` HTML attributes from parsed PMD attributes.
+ */
+function formatHtmlAttrs(parsed: ParsedAttributes): string {
+  const parts: string[] = [];
+  if (parsed.id && /^[a-zA-Z0-9._-]+$/.test(parsed.id)) {
+    parts.push(`id="${escapeHtml(parsed.id)}"`);
+  }
+  const safeClasses = parsed.classes.filter((cls) => /^[a-zA-Z0-9._-]+$/.test(cls));
+  if (safeClasses.length > 0) {
+    parts.push(`class="${escapeHtml(safeClasses.join(' '))}"`);
+  }
+  if (parsed.attrs['lang'] && /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{1,8})*$/.test(parsed.attrs['lang'])) {
+    parts.push(`lang="${escapeHtml(parsed.attrs['lang'])}"`);
+  }
+  return parts.length > 0 ? ` ${parts.join(' ')}` : '';
+}
+
+/**
+ * Checks if a link target URL uses a safe scheme or internal `#id` anchor.
+ */
+function isSafeLinkTarget(target: string): boolean {
+  if (target.startsWith('#')) {
+    return /^#[a-zA-Z0-9._-]+$/.test(target);
+  }
+  return /^(?:https?:|mailto:)/i.test(target);
+}
+
+/**
+ * Renders PMD 0.1 inline Markdown syntax into escaped/sanitized HTML.
+ */
+function renderInlines(text: string, assets: ReadonlyMap<string, ResolvedAsset>): string {
+  const tokens: string[] = [];
+  const stash = (html: string): string => {
+    const idx = tokens.length;
+    tokens.push(html);
+    return `\u0000TOK${idx}\u0000`;
+  };
+
+  // 1. Protect code spans first (highest precedence in SPEC.md §3.3).
+  let work = text.replace(/(`+)([\s\S]*?)\1/g, (_m, _ticks: string, code: string) => {
+    return stash(`<code>${escapeHtml(code)}</code>`);
+  });
+
+  // 2. Hard breaks: backslash at line end.
+  work = work.replace(/\\\n/g, () => stash('<br />'));
+
+  // 3. Images: ![alt](asset:<id>)
+  work = work.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, alt: string, target: string) => {
+    if (target.startsWith('asset:')) {
+      const assetId = target.slice('asset:'.length);
+      const resolved = assets.get(assetId);
+      if (resolved && resolved.mediaType.startsWith('image/')) {
+        return stash(`<img src="${resolved.dataUrl}" alt="${escapeHtml(alt)}" />`);
+      }
+      return stash(`<span class="pmd-missing-asset">[missing asset: ${escapeHtml(assetId)}]</span>`);
+    }
+    return stash(`<span class="pmd-blocked-image">[external image blocked: ${escapeHtml(alt)}]</span>`);
+  });
+
+  // 4. Links: [label](target)
+  work = work.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label: string, target: string) => {
+    const renderedLabel = renderInlines(label, assets);
+    if (isSafeLinkTarget(target)) {
+      return stash(`<a href="${escapeHtml(target)}" rel="noopener noreferrer">${renderedLabel}</a>`);
+    }
+    return stash(`<span class="pmd-link-text">${renderedLabel}</span>`);
+  });
+
+  // 5. Inline directives: :name[content]{attrs}, :name[content], :name{attrs}
+  work = work.replace(
+    /(^|[^a-zA-Z0-9:]):([a-z][a-z0-9-]*)(?:\[([^\]]*)\])?(?:\{([^}\n]*)\})?/g,
+    (full, prefix: string, name: string, content?: string, rawAttrs?: string) => {
+      if (content === undefined && rawAttrs === undefined) {
+        return full;
+      }
+      const parsedAttrs = rawAttrs ? parseAttributes(rawAttrs) : { classes: [], attrs: {} };
+      if (name === 'field' || name === 'check' || name === 'choice') {
+        const fieldName = parsedAttrs.attrs['name'] ?? 'unnamed';
+        const valSuffix = name === 'choice' && parsedAttrs.attrs['value'] ? `=${parsedAttrs.attrs['value']}` : '';
+        return `${prefix}${stash(
+          `<span class="pmd-form-badge" title="Read-only in Alpha">[:${escapeHtml(name)} ${escapeHtml(fieldName)}${escapeHtml(valSuffix)}]</span>`,
+        )}`;
+      }
+      if (name === 'page') {
+        const targetId = parsedAttrs.attrs['of'] ?? '?';
+        return `${prefix}${stash(
+          `<span class="pmd-page-badge" title="Page reference">[page: ${escapeHtml(targetId)}]</span>`,
+        )}`;
+      }
+      const safeTag = SAFE_ELEMENT_NAME_RE.test(name) && !['script', 'iframe', 'object', 'embed'].includes(name)
+        ? name
+        : 'span';
+      const inner = content !== undefined ? renderInlines(content, assets) : '';
+      return `${prefix}${stash(`<${safeTag}${formatHtmlAttrs(parsedAttrs)}>${inner}</${safeTag}>`)}`;
+    },
+  );
+
+  // 6. Escape remaining plain text so raw HTML renders literally.
+  work = escapeHtml(work);
+
+  // 7. Strong and emphasis (* only per PMD 0.1).
+  work = work.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  work = work.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+
+  // 8. Soft breaks inside paragraph become spaces.
+  work = work.replace(/\n/g, ' ');
+
+  // 9. Restore protected inline tokens.
+  return work.replace(/\u0000TOK(\d+)\u0000/g, (_m, idxStr: string) => tokens[Number(idxStr)] ?? '');
+}
+
+/**
+ * Splits a trailing `{...}` attribute block from a heading line if present.
+ */
+function splitTrailingAttributes(line: string): { text: string; attrs: ParsedAttributes } {
+  const braceIdx = line.indexOf('{');
+  if (braceIdx === -1 || !line.trimEnd().endsWith('}')) {
+    return { text: line, attrs: { classes: [], attrs: {} } };
+  }
+  const before = line.slice(0, braceIdx);
+  if (before.length > 0 && !before.endsWith(' ')) {
+    return { text: line, attrs: { classes: [], attrs: {} } };
+  }
+  const rawAttrs = line.trimEnd().slice(braceIdx + 1, -1);
+  return {
+    text: before.trimEnd(),
+    attrs: parseAttributes(rawAttrs),
+  };
+}
+
+/**
+ * Splits a PMD pipe table row into trimmed cell contents while respecting `\|` escapes.
+ */
+function splitTableRow(line: string): { cells: string[]; rowAttrs: ParsedAttributes } {
+  let working = line.trim();
+  let rowAttrs: ParsedAttributes = { classes: [], attrs: {} };
+
+  const lastPipe = working.lastIndexOf('|');
+  if (lastPipe !== -1 && lastPipe < working.length - 1) {
+    const trailing = working.slice(lastPipe + 1).trim();
+    if (trailing.startsWith('{') && trailing.endsWith('}')) {
+      rowAttrs = parseAttributes(trailing.slice(1, -1));
+      working = working.slice(0, lastPipe + 1);
+    }
+  }
+
+  if (working.startsWith('|')) {
+    working = working.slice(1);
+  }
+  if (working.endsWith('|')) {
+    working = working.slice(0, -1);
+  }
+
+  const cells: string[] = [];
+  let current = '';
+  for (let i = 0; i < working.length; i += 1) {
+    if (working[i] === '\\' && working[i + 1] === '|') {
+      current += '|';
+      i += 1;
+    } else if (working[i] === '|') {
+      cells.push(current.trim());
+      current = '';
+    } else {
+      current += working[i];
+    }
+  }
+  cells.push(current.trim());
+  return { cells, rowAttrs };
+}
+
+function isTableDelimiterLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('|') || !trimmed.endsWith('|')) {
+    return false;
+  }
+  const { cells } = splitTableRow(trimmed);
+  return cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+}
+
+/**
+ * Renders PMD 0.1 `%PMD:body` Markdown text to sanitized HTML for Shadow DOM preview.
+ *
+ * @Purpose Provides lightweight, pure-TypeScript Markdown rendering without external DOM libraries.
+ * @Invariants Escapes raw HTML, resolves `asset:<id>` images, strips dangerous tags/events, and renders Alpha-excluded directives safely.
+ * @Parameters `bodyText` Raw `%PMD:body` text; `assets` Resolved document asset map.
+ * @FailureModes Never throws; malformed blocks degrade to escaped paragraph text.
+ */
+export function renderPmdBodyToHtml(
+  bodyText: string,
+  assets: ReadonlyMap<string, ResolvedAsset> = new Map(),
+): string {
+  const lines = bodyText.replaceAll('\r', '').split('\n');
+  const html = renderBlockLines(lines, assets);
+  return sanitizeHtmlFragment(html);
+}
+
+function renderBlockLines(lines: readonly string[], assets: ReadonlyMap<string, ResolvedAsset>): string {
+  const out: string[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i] ?? '';
+    if (line.trim() === '') {
+      i += 1;
+      continue;
+    }
+
+    // Fenced code block (backticks only per PMD 0.1).
+    const fenceMatch = /^(`{3,})(.*)$/.exec(line);
+    if (fenceMatch) {
+      const fence = fenceMatch[1]!;
+      const info = fenceMatch[2]?.trim() ?? '';
+      const codeLines: string[] = [];
+      i += 1;
+      while (i < lines.length && !(lines[i] ?? '').startsWith(fence)) {
+        const rawCodeLine = lines[i] ?? '';
+        // SPEC.md §3.1: unescape leading `\%PMD:` inside code blocks.
+        const unescaped = /^\\+(%PMD:.*)$/.test(rawCodeLine) ? rawCodeLine.slice(1) : rawCodeLine;
+        codeLines.push(unescaped);
+        i += 1;
+      }
+      i += 1;
+      const langClass = info && /^[a-zA-Z0-9_-]+$/.test(info) ? ` class="language-${escapeHtml(info)}"` : '';
+      out.push(`<pre><code${langClass}>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+      continue;
+    }
+
+    // Container directive: ::: name {attrs}
+    const dirOpenMatch = /^(:{3,})\s+([a-z][a-z0-9-]*)(?:\s+\{([^}]*)\})?\s*$/.exec(line);
+    if (dirOpenMatch) {
+      const markerLen = dirOpenMatch[1]!.length;
+      const name = dirOpenMatch[2]!;
+      const attrs = dirOpenMatch[3] ? parseAttributes(dirOpenMatch[3]) : { classes: [], attrs: {} };
+      const innerLines: string[] = [];
+      let depth = 1;
+      i += 1;
+      while (i < lines.length && depth > 0) {
+        const cur = lines[i] ?? '';
+        if (/^:{3,}\s+[a-z][a-z0-9-]*/.test(cur)) {
+          depth += 1;
+          innerLines.push(cur);
+        } else if (new RegExp(`^:{${markerLen},}\\s*$`).test(cur)) {
+          depth -= 1;
+          if (depth > 0) {
+            innerLines.push(cur);
+          }
+        } else {
+          innerLines.push(cur);
+        }
+        i += 1;
+      }
+      const safeTag = SAFE_ELEMENT_NAME_RE.test(name) && !['script', 'iframe', 'object', 'embed'].includes(name)
+        ? name
+        : 'div';
+      const innerHtml = renderBlockLines(innerLines, assets);
+      out.push(`<${safeTag} data-pmd-directive="${escapeHtml(name)}"${formatHtmlAttrs(attrs)}>${innerHtml}</${safeTag}>`);
+      continue;
+    }
+
+    // Leaf directive: :: name {attrs}
+    const leafMatch = /^::\s+([a-z][a-z0-9-]*)(?:\s+\{([^}]*)\})?\s*$/.exec(line);
+    if (leafMatch) {
+      const name = leafMatch[1]!;
+      const attrs = leafMatch[2] ? parseAttributes(leafMatch[2]) : { classes: [], attrs: {} };
+      if (name === 'page-break') {
+        out.push('<hr class="pmd-page-break" data-pmd-directive="page-break" />');
+      } else {
+        const safeTag = SAFE_ELEMENT_NAME_RE.test(name) && !['script', 'iframe', 'object', 'embed'].includes(name)
+          ? name
+          : 'div';
+        out.push(`<${safeTag} data-pmd-directive="${escapeHtml(name)}"${formatHtmlAttrs(attrs)}></${safeTag}>`);
+      }
+      i += 1;
+      continue;
+    }
+
+    // Horizontal rule
+    if (line === '---') {
+      out.push('<hr />');
+      i += 1;
+      continue;
+    }
+
+    // Headings (# to ######)
+    const headingMatch = /^(#{1,6})\s+(.+)$/.exec(line);
+    if (headingMatch) {
+      const level = headingMatch[1]!.length;
+      const { text, attrs } = splitTrailingAttributes(headingMatch[2]!);
+      out.push(`<h${level}${formatHtmlAttrs(attrs)}>${renderInlines(text, assets)}</h${level}>`);
+      i += 1;
+      continue;
+    }
+
+    // Blockquote
+    if (line.startsWith('>')) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && (lines[i] ?? '').startsWith('>')) {
+        quoteLines.push((lines[i] ?? '').replace(/^>\s?/, ''));
+        i += 1;
+      }
+      out.push(`<blockquote>${renderBlockLines(quoteLines, assets)}</blockquote>`);
+      continue;
+    }
+
+    // Pipe table
+    if (line.trimStart().startsWith('|')) {
+      const tableLines: string[] = [];
+      let scan = i;
+      let delimRelIdx = -1;
+      while (scan < lines.length && (lines[scan] ?? '').trimStart().startsWith('|')) {
+        if (delimRelIdx === -1 && isTableDelimiterLine(lines[scan]!)) {
+          delimRelIdx = tableLines.length;
+        }
+        tableLines.push(lines[scan]!);
+        scan += 1;
+      }
+      if (delimRelIdx >= 1) {
+        const headerRows = tableLines.slice(0, delimRelIdx);
+        const bodyRows = tableLines.slice(delimRelIdx + 1);
+        const thead = headerRows
+          .map((row) => {
+            const { cells } = splitTableRow(row);
+            return `<tr>${cells.map((c) => `<th>${renderInlines(c, assets)}</th>`).join('')}</tr>`;
+          })
+          .join('');
+        const tbody = bodyRows
+          .map((row) => {
+            const { cells, rowAttrs } = splitTableRow(row);
+            return `<tr${formatHtmlAttrs(rowAttrs)}>${cells.map((c) => `<td>${renderInlines(c, assets)}</td>`).join('')}</tr>`;
+          })
+          .join('');
+        out.push(`<table><thead>${thead}</thead><tbody>${tbody}</tbody></table>`);
+        i = scan;
+        continue;
+      }
+    }
+
+    // Bulleted or ordered list
+    if (/^- /.test(line) || /^\d{1,9}\. /.test(line)) {
+      const ordered = /^\d{1,9}\. /.test(line);
+      const listTag = ordered ? 'ol' : 'ul';
+      const items: string[] = [];
+      const itemPrefixRe = ordered ? /^\d{1,9}\. (.*)$/ : /^- (.*)$/;
+      const indentWidth = ordered ? line.indexOf('. ') + 2 : 2;
+
+      while (i < lines.length && itemPrefixRe.test(lines[i] ?? '')) {
+        const firstLine = itemPrefixRe.exec(lines[i]!)?.[1] ?? '';
+        const itemLines = [firstLine];
+        i += 1;
+        while (i < lines.length) {
+          const next = lines[i] ?? '';
+          if (next === '' || next.startsWith(' '.repeat(indentWidth))) {
+            itemLines.push(next.slice(indentWidth));
+            i += 1;
+          } else {
+            break;
+          }
+        }
+        items.push(`<li>${renderBlockLines(itemLines, assets)}</li>`);
+      }
+      out.push(`<${listTag}>${items.join('')}</${listTag}>`);
+      continue;
+    }
+
+    // Paragraph
+    const paraLines: string[] = [];
+    while (
+      i < lines.length &&
+      (lines[i] ?? '').trim() !== '' &&
+      !/^#{1,6}\s/.test(lines[i]!) &&
+      !/^```/.test(lines[i]!) &&
+      !/^>/.test(lines[i]!) &&
+      !/^:{2,}/.test(lines[i]!) &&
+      lines[i] !== '---' &&
+      !/^- /.test(lines[i]!) &&
+      !/^1\. /.test(lines[i]!)
+    ) {
+      paraLines.push(lines[i]!);
+      i += 1;
+    }
+    out.push(`<p>${renderInlines(paraLines.join('\n'), assets)}</p>`);
+  }
+
+  return out.join('\n');
+}
+
+/**
+ * Prepares `%PMD:style` CSS for safe Shadow DOM injection in Alpha Basic Layout Preview.
+ *
+ * @Purpose Strips `@page` / `@font-face` / `@import` blocks and resolves `asset:<id>` references.
+ * @Invariants Blocks `expression(...)` and `javascript:` URLs; safe for Shadow DOM `<style>` tags.
+ * @Parameters `rawStyle` Raw `%PMD:style` CSS string; `assets` Resolved document asset map.
+ * @FailureModes None.
+ */
+export function preparePreviewStylesheet(
+  rawStyle: string,
+  assets: ReadonlyMap<string, ResolvedAsset> = new Map(),
+): string {
+  // Remove CSS comments first, then @font-face and @import, and strip nested @page blocks.
+  let css = rawStyle.replace(/\/\*[\s\S]*?\*\//g, '');
+  css = css.replace(/@font-face\s*\{[^}]*\}/gi, '');
+  css = css.replace(/@import\b[^;]*;/gi, '');
+
+  // Strip balanced @page blocks (which contain nested @bottom-center etc.).
+  css = stripAtRuleBlocks(css, '@page');
+
+  // Neutralize potentially unsafe CSS values.
+  css = css.replace(/expression\s*\(/gi, 'invalid-expression(');
+  css = css.replace(/javascript\s*:/gi, 'invalid-scheme:');
+
+  // Resolve url(asset:<id>) references to safe data URLs.
+  css = css.replace(/url\(\s*["']?asset:([a-z0-9][a-z0-9._-]*)["']?\s*\)/gi, (_m, id: string) => {
+    const asset = assets.get(id);
+    return asset ? `url("${asset.dataUrl}")` : 'none';
+  });
+
+  return css.trim();
+}
+
+function stripAtRuleBlocks(css: string, atRule: string): string {
+  let out = '';
+  let idx = 0;
+  const lower = css.toLowerCase();
+  const needle = atRule.toLowerCase();
+
+  while (idx < css.length) {
+    const found = lower.indexOf(needle, idx);
+    if (found === -1) {
+      out += css.slice(idx);
+      break;
+    }
+    out += css.slice(idx, found);
+    const openBrace = css.indexOf('{', found);
+    if (openBrace === -1) {
+      break;
+    }
+    let depth = 1;
+    let cursor = openBrace + 1;
+    while (cursor < css.length && depth > 0) {
+      if (css[cursor] === '{') {
+        depth += 1;
+      } else if (css[cursor] === '}') {
+        depth -= 1;
+      }
+      cursor += 1;
+    }
+    idx = cursor;
+  }
+
+  return out;
+}
+
+const BASE_SHADOW_PREVIEW_CSS = `
+:host {
+  all: initial;
+  display: block;
+  color: #1a1a1a;
+  background-color: #ffffff;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 16px;
+  line-height: 1.55;
+}
+.pmd-preview-root {
+  color: #1a1a1a;
+  background-color: #ffffff;
+  max-width: 74ch;
+  margin: 0 auto;
+  padding: 20px 24px;
+  box-sizing: border-box;
+}
+.pmd-meta-card {
+  border: 1px solid #d8dde3;
+  border-radius: 6px;
+  padding: 12px 14px;
+  margin-bottom: 18px;
+  background: #f8fafc;
+}
+.pmd-meta-title {
+  margin: 0 0 6px 0;
+  font-size: 1.15em;
+  font-weight: 700;
+}
+.pmd-meta-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 0.85em;
+  color: #475569;
+}
+.pmd-preview-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+.pmd-preview-pill {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #f1f5f9;
+  color: #334155;
+}
+.pmd-preview-pill-stale {
+  border-color: #d97706;
+  background: #fffbeb;
+  color: #92400e;
+}
+.pmd-form-badge, .pmd-page-badge {
+  display: inline-block;
+  font-family: monospace;
+  font-size: 0.82em;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid #94a3b8;
+  background: #f1f5f9;
+  color: #334155;
+}
+.pmd-page-break {
+  border: none;
+  border-top: 2px dashed #94a3b8;
+  margin: 20px 0;
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 12px 0;
+}
+th, td {
+  border: 1px solid #cbd5e1;
+  padding: 6px 10px;
+}
+img {
+  max-width: 100%;
+  height: auto;
+}
+pre {
+  background: #f3f4f6;
+  padding: 10px 12px;
+  border-radius: 4px;
+  overflow-x: auto;
+}
+mark {
+  background-color: #ffe98a;
+  padding: 0 2px;
+}
+`;
+
+/**
+ * Builds the complete isolated Shadow DOM HTML/CSS markup for a `PmdDocument`.
+ *
+ * @Purpose Centralizes Shadow DOM preview markup/style generation in `@pdm-tools/core` without DOM globals.
+ * @Invariants Applies `:host { all: initial }` reset, resolves `asset:<id>`, and sanitizes HTML/CSS.
+ * @Parameters `pmdDoc` Parsed `PmdDocument`; `warnings` Active transition warnings.
+ * @FailureModes Renders inline asset error message when an embedded asset cannot be decoded.
+ */
+export function buildShadowPreviewContent(
+  pmdDoc: PmdDocument,
+  warnings: readonly PmdWarningCode[],
+): { readonly html: string; readonly styleCss: string; readonly assets: ReadonlyMap<string, ResolvedAsset> } {
+  const assetResult = resolveAssets(pmdDoc);
+  if (!assetResult.ok) {
+    return {
+      html: `<style>${BASE_SHADOW_PREVIEW_CSS}</style><div class="pmd-preview-root"><p>Asset error: ${escapeHtml(assetResult.error.message)}</p></div>`,
+      styleCss: '',
+      assets: new Map(),
+    };
+  }
+
+  const assets = assetResult.value;
+  const metaSection = pmdDoc.sections.find((s) => s.kind === 'meta');
+  const bodySection = pmdDoc.sections.find((s) => s.kind === 'body');
+  const styleSection = pmdDoc.sections.find((s) => s.kind === 'style');
+
+  const styleCss = typeof styleSection?.parsedData === 'string' ? styleSection.parsedData : '';
+  const bodyText = typeof bodySection?.parsedData === 'string' ? bodySection.parsedData : '';
+
+  const metaEntries = metaSection?.metaEntries ?? [];
+  const titleEntry = metaEntries.find((e) => e.key === 'title');
+  const otherMeta = metaEntries
+    .filter((e) => e.key !== 'title')
+    .map((e) => `<span><strong>${escapeHtml(e.key)}:</strong> ${escapeHtml(e.value)}</span>`)
+    .join('');
+
+  const hasOpaque = pmdDoc.sections.some((s) => s.isOpaqueAlpha);
+  const isStaleLayout = warnings.includes('STALE_LAYOUT_UNRECOMPUTED');
+  const pillsHtml = [
+    hasOpaque ? '<span class="pmd-preview-pill">Preserved (Read-Only in Alpha)</span>' : '',
+    isStaleLayout ? '<span class="pmd-preview-pill pmd-preview-pill-stale">Stale Layout</span>' : '',
+  ]
+    .filter(Boolean)
+    .join('');
+
+  const previewCss = styleCss ? preparePreviewStylesheet(styleCss, assets) : '';
+  const bodyHtml = renderPmdBodyToHtml(bodyText, assets);
+
+  const html = [
+    `<style>${BASE_SHADOW_PREVIEW_CSS}\n${previewCss}</style>`,
+    '<div class="pmd-preview-root">',
+    pillsHtml ? `<div class="pmd-preview-pills">${pillsHtml}</div>` : '',
+    metaEntries.length > 0
+      ? `<header class="pmd-meta-card">${titleEntry ? `<h2 class="pmd-meta-title">${escapeHtml(titleEntry.value)}</h2>` : ''}<div class="pmd-meta-grid">${otherMeta}</div></header>`
+      : '',
+    `<main class="pmd-preview-body">${bodyHtml}</main>`,
+    '</div>',
+  ].join('');
+
+  return { html, styleCss, assets };
+}

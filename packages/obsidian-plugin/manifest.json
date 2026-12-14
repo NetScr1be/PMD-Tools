@@ -1,0 +1,11 @@
+{
+  "id": "portable-markdown",
+  "name": "Portable Markdown",
+  "version": "0.1.0-alpha",
+  "minAppVersion": "1.5.0",
+  "description": "Author, preview, and round-trip Portable Markdown (.pmd) containers across desktop and mobile with lossless section preservation.",
+  "author": "NetScr1be",
+  "authorUrl": "https://github.com/NetScr1be/PDM-Tools",
+  "fundingUrl": "https://paypal.me/NetScr1be",
+  "isDesktopOnly": false
+}

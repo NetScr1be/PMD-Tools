@@ -1,0 +1,29 @@
+{
+  "name": "pdm-tools",
+  "version": "0.1.0-alpha",
+  "private": true,
+  "type": "module",
+  "description": "Portable Markdown (.pmd) authoring, preview, and lossless round-trip suite.",
+  "license": "AGPL-3.0-only",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run build -w @pdm-tools/core && npm run typecheck --workspaces --if-present",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "verify:purity": "node scripts/gate-purity.mjs",
+    "verify:policy": "node scripts/gate-obsidian-policy.mjs",
+    "verify:checksums": "node scripts/verify-checksums.mjs",
+    "verify:gates": "npm run verify:purity && npm run typecheck && npm test && npm run build && npm run verify:policy && npm run verify:checksums"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.50.0",
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.25.0",
+    "obsidian": "^1.7.2",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}

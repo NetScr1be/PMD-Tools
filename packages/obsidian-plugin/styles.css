@@ -1,0 +1,119 @@
+.pmd-view-container {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  gap: 0.75rem;
+  padding: 0.75rem;
+  box-sizing: border-box;
+}
+
+.pmd-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  border-bottom: 1px solid var(--background-modifier-border);
+  padding-bottom: 0.5rem;
+}
+
+.pmd-mode-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.pmd-mode-btn {
+  cursor: pointer;
+}
+
+.pmd-mode-btn.is-active {
+  background-color: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.pmd-status-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.pmd-pill {
+  display: inline-block;
+  font-size: 0.75rem;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--background-modifier-border);
+  background-color: var(--background-secondary);
+}
+
+.pmd-pill-warn {
+  border-color: var(--text-warning);
+  color: var(--text-warning);
+}
+
+.pmd-diagnostic-banner {
+  padding: 0.75rem;
+  border-radius: 6px;
+  border: 1px solid var(--text-error);
+  background-color: var(--background-modifier-error);
+  color: var(--text-normal);
+}
+
+.pmd-author-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.pmd-meta-editor {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.5rem;
+}
+
+.pmd-meta-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.pmd-meta-field label {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.pmd-body-textarea {
+  flex: 1 1 auto;
+  min-height: 240px;
+  width: 100%;
+  resize: none;
+  font-family: var(--font-monospace);
+  font-size: 0.92rem;
+  line-height: 1.5;
+  padding: 0.75rem;
+  box-sizing: border-box;
+}
+
+.pmd-preview-host {
+  flex: 1 1 auto;
+  overflow: auto;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  background-color: #ffffff;
+}
+
+.pmd-raw-pre {
+  flex: 1 1 auto;
+  overflow: auto;
+  margin: 0;
+  padding: 0.75rem;
+  font-family: var(--font-monospace);
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background-color: var(--background-secondary);
+  border-radius: 6px;
+}

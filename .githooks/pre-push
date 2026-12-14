@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Local security gate pre-push hook (DOC-STANDARD-001 v5.13.0).
+# Runs gitleaks (always) and semgrep (.ts/.js/.mjs files) when installed.
+set -euo pipefail
+
+log() {
+  printf '%s [INFO] pre-push v0.1.0-alpha: %s\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')" "$1" >&2
+}
+
+fail() {
+  printf '%s [ERROR] pre-push v0.1.0-alpha: %s\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')" "$1" >&2
+  exit 1
+}
+
+if command -v gitleaks >/dev/null 2>&1; then
+  log "running gitleaks secret scan"
+  gitleaks detect --source . --no-banner --redact || fail "gitleaks detected potential secrets"
+else
+  log "gitleaks not installed; skipping secret scan"
+fi
+
+mapfile -t js_ts_files < <(git ls-files '*.ts' '*.tsx' '*.js' '*.mjs')
+if [ "${#js_ts_files[@]}" -gt 0 ]; then
+  if command -v semgrep >/dev/null 2>&1; then
+    log "running semgrep scan on ${#js_ts_files[@]} JS/TS files"
+    semgrep scan --config auto --severity ERROR --error "${js_ts_files[@]}" || fail "semgrep reported error-severity findings"
+  else
+    log "semgrep not installed; skipping JS/TS SAST scan"
+  fi
+fi
+
+log "security gate passed, exit 0"
