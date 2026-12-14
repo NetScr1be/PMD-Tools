@@ -1,0 +1,3 @@
+[submodule "docs/pmd-spec"]
+	path = docs/pmd-spec
+	url = https://github.com/portable-markdown/spec.git
