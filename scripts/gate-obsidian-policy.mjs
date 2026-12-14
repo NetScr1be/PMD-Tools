@@ -28,8 +28,8 @@ if (manifest.isDesktopOnly !== false) {
 if (typeof manifest.description !== 'string' || manifest.description.length === 0 || manifest.description.length > 250 || !manifest.description.endsWith('.')) {
   errors.push('manifest.json "description" must be 1..250 chars and end with ".".');
 }
-if (typeof manifest.fundingUrl !== 'string' || !manifest.fundingUrl.startsWith('https://paypal.me/')) {
-  errors.push('manifest.json "fundingUrl" must point to https://paypal.me/<handle>.');
+if (typeof manifest.fundingUrl !== 'string' || !manifest.fundingUrl.startsWith('https://www.paypal.com/ncp/payment/')) {
+  errors.push('manifest.json "fundingUrl" must point to https://www.paypal.com/ncp/payment/<id>.');
 }
 
 if (fs.existsSync(bundlePath)) {
