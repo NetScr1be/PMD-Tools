@@ -31,7 +31,9 @@ const MEDIA_TYPE_RE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i;
 const LANG_TAG_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{1,8})*$/;
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(Z|[+-]\d{2}:\d{2}))?$/;
 const SINGLETON_META_KEYS = new Set(['title', 'date', 'lang', 'subject']);
-const OPAQUE_ALPHA_KINDS = new Set<PmdSectionKind>(['layout', 'form', 'comments', 'signature']);
+// 'form' handled for real now (SPEC.md §2.3/§3.4/§4 -- corrected 2026-12-15, see
+// docs/SPEC-PMD-TOOLS-001.md §2.3); layout/comments/signature remain genuinely deferred.
+const OPAQUE_ALPHA_KINDS = new Set<PmdSectionKind>(['layout', 'comments', 'signature']);
 
 /**
  * Validates that a string represents a real calendar date (and optional zoned timestamp).
@@ -171,6 +173,39 @@ function parseMetaLines(
   }
 
   return Result.Ok({ entries, record });
+}
+
+/**
+ * Parses `%PMD:form` lines per `SPEC.md` §2.3: "one name: value entry per
+ * line, written as a meta entry is, with at most one entry for a name."
+ */
+function parseFormLines(bodyText: string, startLineNumber: number): Result<Record<string, string>, PmdParseError> {
+  const record: Record<string, string> = {};
+
+  if (bodyText.length === 0) {
+    return Result.Ok(record);
+  }
+
+  const rawLines = bodyText.endsWith('\n') ? bodyText.slice(0, -1).split('\n') : bodyText.split('\n');
+  for (let idx = 0; idx < rawLines.length; idx += 1) {
+    const line = rawLines[idx] ?? '';
+    const lineNo = startLineNumber + idx;
+    const colon = line.indexOf(':');
+    if (colon === -1) {
+      return Result.Err({ code: 'BAD_FORM', message: 'Form entry must be formatted as "name: value".', line: lineNo });
+    }
+    const key = line.slice(0, colon);
+    const value = line.slice(colon + 1).trim();
+    if (!META_KEY_RE.test(key) || value.length === 0) {
+      return Result.Err({ code: 'BAD_FORM', message: `Invalid form entry name or empty value for "${key}".`, line: lineNo });
+    }
+    if (Object.prototype.hasOwnProperty.call(record, key)) {
+      return Result.Err({ code: 'BAD_FORM', message: `Form entry "${key}" may appear at most once.`, line: lineNo });
+    }
+    record[key] = value;
+  }
+
+  return Result.Ok(record);
 }
 
 interface ParsedSectionHeader {
@@ -424,6 +459,12 @@ export function parseDocument(input: string | Uint8Array): Result<PmdDocument, P
       parsedData = metaRes.value.record;
     } else if (kind === 'body' || kind === 'style') {
       parsedData = payloadText;
+    } else if (kind === 'form') {
+      const formRes = parseFormLines(payloadText, headerLineObj.lineNumber + 1);
+      if (!formRes.ok) {
+        return formRes;
+      }
+      parsedData = formRes.value;
     } else if (kind === 'asset' && assetHeader) {
       if (seenAssetIds.has(assetHeader.id)) {
         return Result.Err({

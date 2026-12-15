@@ -24,6 +24,7 @@ export { parseDocument } from './parser/parse.js';
 export {
   serializeDocument,
   updateBodySection,
+  updateFormSection,
   updateMetaSection,
 } from './serializer/write.js';
 

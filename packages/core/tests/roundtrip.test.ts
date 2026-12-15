@@ -5,6 +5,7 @@ import {
   parseDocument,
   serializeDocument,
   updateBodySection,
+  updateFormSection,
   updateMetaSection,
 } from '../src/index.js';
 
@@ -76,12 +77,17 @@ describe('Gate G-01 & G-06: Lossless Round-Trip & Unhandled Passthrough', () => 
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
 
-    for (const kind of ['layout', 'form', 'comments', 'signature'] as const) {
+    for (const kind of ['layout', 'comments', 'signature'] as const) {
       const sec = parsed.value.sections.find((s) => s.kind === kind);
       expect(sec?.isOpaqueAlpha).toBe(true);
       expect(sec?.isDirty).toBe(false);
       expect(sec?.parsedData).toBeNull();
     }
+
+    // form is genuinely parsed now (SPEC.md §2.3 -- corrected 2026-12-15), not opaque.
+    const formSection = parsed.value.sections.find((s) => s.kind === 'form');
+    expect(formSection?.isOpaqueAlpha).toBe(false);
+    expect(formSection?.parsedData).toEqual({ 'full-name': 'Ada Lovelace', terms: 'yes' });
 
     const bodyTransition = updateBodySection(parsed.value, '# Full Container\n\nEdited body text.\n');
     expect(bodyTransition.ok).toBe(true);
@@ -105,6 +111,39 @@ describe('Gate G-01 & G-06: Lossless Round-Trip & Unhandled Passthrough', () => 
     expect(serialized.value).toContain(commentsBlock);
     expect(serialized.value).toContain(signatureBlock);
     expect(serialized.value.endsWith('%PMD:end\n')).toBe(true);
+  });
+
+  it('updateFormSection writes through form edits without touching body/style/assets (SPEC.md §2.3)', async () => {
+    const fixture = [
+      '%PMD-0.1\n',
+      '%PMD:meta\ntitle: Form Write-Through Test\n',
+      '%PMD:body\nReviewer: :field{name=reviewer}\n',
+      '%PMD:form\nreviewer: Ada\n',
+      '%PMD:end\n',
+    ].join('');
+
+    const parsed = parseDocument(fixture);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const bodySection = parsed.value.sections.find((s) => s.kind === 'body');
+    const formTransition = updateFormSection(parsed.value, { reviewer: 'Grace Hopper' });
+    expect(formTransition.ok).toBe(true);
+    if (!formTransition.ok) return;
+
+    const nextBodySection = formTransition.value.document.sections.find((s) => s.kind === 'body');
+    expect(nextBodySection?.rawSlice).toBe(bodySection?.rawSlice); // body untouched, per spec
+    expect(nextBodySection?.isDirty).toBe(false);
+
+    const nextFormSection = formTransition.value.document.sections.find((s) => s.kind === 'form');
+    expect(nextFormSection?.parsedData).toEqual({ reviewer: 'Grace Hopper' });
+    expect(nextFormSection?.isDirty).toBe(true);
+
+    const serialized = await serializeDocument(formTransition.value.document);
+    expect(serialized.ok).toBe(true);
+    if (!serialized.ok) return;
+    expect(serialized.value).toContain('%PMD:form\nreviewer: Grace Hopper\n');
+    expect(serialized.value).toContain(':field{name=reviewer}'); // body text verbatim
   });
 
   it('rejects unescaped %PMD: lines when updating body', () => {

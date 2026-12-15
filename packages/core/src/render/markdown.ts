@@ -167,7 +167,11 @@ function isSafeLinkTarget(target: string): boolean {
 /**
  * Renders PMD 0.1 inline Markdown syntax into escaped/sanitized HTML.
  */
-function renderInlines(text: string, assets: ReadonlyMap<string, ResolvedAsset>): string {
+function renderInlines(
+  text: string,
+  assets: ReadonlyMap<string, ResolvedAsset>,
+  formAnswers: ReadonlyMap<string, string>,
+): string {
   const tokens: string[] = [];
   const stash = (html: string): string => {
     const idx = tokens.length;
@@ -198,7 +202,7 @@ function renderInlines(text: string, assets: ReadonlyMap<string, ResolvedAsset>)
 
   // 4. Links: [label](target)
   work = work.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label: string, target: string) => {
-    const renderedLabel = renderInlines(label, assets);
+    const renderedLabel = renderInlines(label, assets, formAnswers);
     if (isSafeLinkTarget(target)) {
       return stash(`<a href="${escapeHtml(target)}" rel="noopener noreferrer">${renderedLabel}</a>`);
     }
@@ -214,10 +218,34 @@ function renderInlines(text: string, assets: ReadonlyMap<string, ResolvedAsset>)
       }
       const parsedAttrs = rawAttrs ? parseAttributes(rawAttrs) : { classes: [], attrs: {} };
       if (name === 'field' || name === 'check' || name === 'choice') {
-        const fieldName = parsedAttrs.attrs['name'] ?? 'unnamed';
-        const valSuffix = name === 'choice' && parsedAttrs.attrs['value'] ? `=${parsedAttrs.attrs['value']}` : '';
+        const fieldName = parsedAttrs.attrs['name'];
+        if (!fieldName || !/^[a-z][a-z0-9-]*$/.test(fieldName)) {
+          return `${prefix}${stash(
+            `<span class="pmd-form-invalid" title="bad-field: missing or invalid name">[invalid :${escapeHtml(name)}]</span>`,
+          )}`;
+        }
+        if (name === 'field') {
+          const currentValue = formAnswers.get(fieldName) ?? '';
+          return `${prefix}${stash(
+            `<input type="text" class="pmd-field" data-pmd-field-name="${escapeHtml(fieldName)}" value="${escapeHtml(currentValue)}" />`,
+          )}`;
+        }
+        if (name === 'check') {
+          const checked = formAnswers.get(fieldName) === 'yes';
+          return `${prefix}${stash(
+            `<input type="checkbox" class="pmd-field" data-pmd-field-name="${escapeHtml(fieldName)}"${checked ? ' checked' : ''} />`,
+          )}`;
+        }
+        // choice: a group of radios sharing `name`, one value per directive, at most one chosen per group.
+        const choiceValue = parsedAttrs.attrs['value'];
+        if (!choiceValue) {
+          return `${prefix}${stash(
+            `<span class="pmd-form-invalid" title="bad-field: choice has no value">[invalid :choice]</span>`,
+          )}`;
+        }
+        const checked = formAnswers.get(fieldName) === choiceValue;
         return `${prefix}${stash(
-          `<span class="pmd-form-badge" title="Read-only in Alpha">[:${escapeHtml(name)} ${escapeHtml(fieldName)}${escapeHtml(valSuffix)}]</span>`,
+          `<input type="radio" class="pmd-field" name="pmd-choice-${escapeHtml(fieldName)}" data-pmd-field-name="${escapeHtml(fieldName)}" data-pmd-field-value="${escapeHtml(choiceValue)}" value="${escapeHtml(choiceValue)}"${checked ? ' checked' : ''} />`,
         )}`;
       }
       if (name === 'page') {
@@ -229,7 +257,7 @@ function renderInlines(text: string, assets: ReadonlyMap<string, ResolvedAsset>)
       const safeTag = SAFE_ELEMENT_NAME_RE.test(name) && !UNSAFE_DIRECTIVE_TAG_NAMES.includes(name)
         ? name
         : 'span';
-      const inner = content !== undefined ? renderInlines(content, assets) : '';
+      const inner = content !== undefined ? renderInlines(content, assets, formAnswers) : '';
       return `${prefix}${stash(`<${safeTag}${formatHtmlAttrs(parsedAttrs)}>${inner}</${safeTag}>`)}`;
     },
   );
@@ -329,9 +357,10 @@ export function isTableDelimiterLine(line: string): boolean {
 export function renderPmdBodyToHtml(
   bodyText: string,
   assets: ReadonlyMap<string, ResolvedAsset> = new Map(),
+  formAnswers: ReadonlyMap<string, string> = new Map(),
 ): string {
   const lines = bodyText.replaceAll('\r', '').split('\n');
-  const html = renderBlockLines(lines, assets);
+  const html = renderBlockLines(lines, assets, formAnswers);
   return sanitizeHtmlFragment(html);
 }
 
@@ -345,6 +374,7 @@ function renderTableDirective(
   innerLines: readonly string[],
   directiveAttrs: ParsedAttributes,
   assets: ReadonlyMap<string, ResolvedAsset>,
+  formAnswers: ReadonlyMap<string, string>,
 ): string {
   const parsed = parseTableDirective(innerLines);
   const attrHtml = formatHtmlAttrs(directiveAttrs);
@@ -364,7 +394,7 @@ function renderTableDirective(
   }
 
   const headerHtml = table.headerRow
-    ? `<thead><tr>${table.headerRow.map((h) => `<th>${renderInlines(h, assets)}</th>`).join('')}</tr></thead>`
+    ? `<thead><tr>${table.headerRow.map((h) => `<th>${renderInlines(h, assets, formAnswers)}</th>`).join('')}</tr></thead>`
     : '';
 
   const colNames = table.columns.map((c) => c.name);
@@ -376,14 +406,14 @@ function renderTableDirective(
           const flaggedKey = colName ? `${rowIdx + 1}:${colName}` : null;
           const flagged = flaggedKey ? wrongValueByCell.get(flaggedKey) : undefined;
           const flagAttr = flagged ? ` data-pmd-wrong-value="true" title="${escapeHtml(flagged)}"` : '';
-          return `<td${flagAttr}>${renderInlines(cellText, assets)}</td>`;
+          return `<td${flagAttr}>${renderInlines(cellText, assets, formAnswers)}</td>`;
         })
         .join('');
       return `<tr>${cellsHtml}</tr>`;
     })
     .join('');
 
-  const captionHtml = table.caption ? `<p class="pmd-table-caption">${renderInlines(table.caption, assets)}</p>` : '';
+  const captionHtml = table.caption ? `<p class="pmd-table-caption">${renderInlines(table.caption, assets, formAnswers)}</p>` : '';
   const errorBannerHtml =
     formulaErrors.length > 0
       ? `<ul class="pmd-table-errors">${formulaErrors.map((e) => `<li>${escapeHtml(e.code)}: ${escapeHtml(e.message)}</li>`).join('')}</ul>`
@@ -398,7 +428,11 @@ function renderTableDirective(
   );
 }
 
-function renderBlockLines(lines: readonly string[], assets: ReadonlyMap<string, ResolvedAsset>): string {
+function renderBlockLines(
+  lines: readonly string[],
+  assets: ReadonlyMap<string, ResolvedAsset>,
+  formAnswers: ReadonlyMap<string, string>,
+): string {
   const out: string[] = [];
   let i = 0;
 
@@ -454,14 +488,14 @@ function renderBlockLines(lines: readonly string[], assets: ReadonlyMap<string, 
         i += 1;
       }
       if (name === 'table') {
-        out.push(renderTableDirective(innerLines, attrs, assets));
+        out.push(renderTableDirective(innerLines, attrs, assets, formAnswers));
         continue;
       }
 
       const safeTag = SAFE_ELEMENT_NAME_RE.test(name) && !UNSAFE_DIRECTIVE_TAG_NAMES.includes(name)
         ? name
         : 'div';
-      const innerHtml = renderBlockLines(innerLines, assets);
+      const innerHtml = renderBlockLines(innerLines, assets, formAnswers);
       out.push(`<${safeTag} data-pmd-directive="${escapeHtml(name)}"${formatHtmlAttrs(attrs)}>${innerHtml}</${safeTag}>`);
       continue;
     }
@@ -495,7 +529,7 @@ function renderBlockLines(lines: readonly string[], assets: ReadonlyMap<string, 
     if (headingMatch) {
       const level = headingMatch[1]!.length;
       const { text, attrs } = splitTrailingAttributes(headingMatch[2]!);
-      out.push(`<h${level}${formatHtmlAttrs(attrs)}>${renderInlines(text, assets)}</h${level}>`);
+      out.push(`<h${level}${formatHtmlAttrs(attrs)}>${renderInlines(text, assets, formAnswers)}</h${level}>`);
       i += 1;
       continue;
     }
@@ -507,7 +541,7 @@ function renderBlockLines(lines: readonly string[], assets: ReadonlyMap<string, 
         quoteLines.push((lines[i] ?? '').replace(/^>\s?/, ''));
         i += 1;
       }
-      out.push(`<blockquote>${renderBlockLines(quoteLines, assets)}</blockquote>`);
+      out.push(`<blockquote>${renderBlockLines(quoteLines, assets, formAnswers)}</blockquote>`);
       continue;
     }
 
@@ -529,13 +563,13 @@ function renderBlockLines(lines: readonly string[], assets: ReadonlyMap<string, 
         const thead = headerRows
           .map((row) => {
             const { cells } = splitTableRow(row);
-            return `<tr>${cells.map((c) => `<th>${renderInlines(c, assets)}</th>`).join('')}</tr>`;
+            return `<tr>${cells.map((c) => `<th>${renderInlines(c, assets, formAnswers)}</th>`).join('')}</tr>`;
           })
           .join('');
         const tbody = bodyRows
           .map((row) => {
             const { cells, rowAttrs } = splitTableRow(row);
-            return `<tr${formatHtmlAttrs(rowAttrs)}>${cells.map((c) => `<td>${renderInlines(c, assets)}</td>`).join('')}</tr>`;
+            return `<tr${formatHtmlAttrs(rowAttrs)}>${cells.map((c) => `<td>${renderInlines(c, assets, formAnswers)}</td>`).join('')}</tr>`;
           })
           .join('');
         out.push(`<table><thead>${thead}</thead><tbody>${tbody}</tbody></table>`);
@@ -565,7 +599,7 @@ function renderBlockLines(lines: readonly string[], assets: ReadonlyMap<string, 
             break;
           }
         }
-        items.push(`<li>${renderBlockLines(itemLines, assets)}</li>`);
+        items.push(`<li>${renderBlockLines(itemLines, assets, formAnswers)}</li>`);
       }
       out.push(`<${listTag}>${items.join('')}</${listTag}>`);
       continue;
@@ -587,7 +621,7 @@ function renderBlockLines(lines: readonly string[], assets: ReadonlyMap<string, 
       paraLines.push(lines[i]!);
       i += 1;
     }
-    out.push(`<p>${renderInlines(paraLines.join('\n'), assets)}</p>`);
+    out.push(`<p>${renderInlines(paraLines.join('\n'), assets, formAnswers)}</p>`);
   }
 
   return out.join('\n');

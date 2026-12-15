@@ -27,6 +27,23 @@ function hasUnescapedSectionMarker(content: string): boolean {
 }
 
 /**
+ * Serializes edited `%PMD:form` answers into canonical `name: value` lines
+ * (`SPEC.md` §2.3: "one `name: value` entry per line, written as a meta
+ * entry is, with at most one entry for a name").
+ */
+function formatFormSection(answers: Readonly<Record<string, string>>): Result<string, PmdParseError> {
+  const lines: string[] = ['%PMD:form'];
+  for (const [name, rawValue] of Object.entries(answers)) {
+    const value = rawValue.trim();
+    if (!META_KEY_RE.test(name) || value.length === 0 || value.includes('\n') || value.includes('\r')) {
+      return Result.Err({ code: 'BAD_FORM', message: `Invalid form entry for name "${name}".` });
+    }
+    lines.push(`${name}: ${value}`);
+  }
+  return Result.Ok(`${lines.join('\n')}\n`);
+}
+
+/**
  * Serializes edited `%PMD:meta` entries into canonical `key: value` lines.
  */
 function formatMetaSection(entries: readonly PmdMetaEntry[]): Result<string, PmdParseError> {
@@ -139,6 +156,50 @@ export function updateMetaSection(
       sections: nextSections,
     },
     warnings,
+  });
+}
+
+/**
+ * Immutably updates `%PMD:form` on a parsed `PmdDocument`.
+ *
+ * @Purpose Writes through form-field edits (`field`/`check`/`choice`) without touching any other section.
+ * @Invariants Original `document` is untouched; per `SPEC.md` §2.3, "Filling in a form changes the form
+ * section and nothing else" -- the body, style, and assets sections are never marked dirty by this.
+ * @Parameters `document` Source immutable `PmdDocument`; `answers` Map of field name to its current value.
+ * @FailureModes Returns `Result.Err` if any name/value fails PMD 0.1 form entry formatting rules.
+ */
+export function updateFormSection(
+  document: PmdDocument,
+  answers: Readonly<Record<string, string>>,
+): Result<PmdTransitionResult, PmdParseError> {
+  const formatted = formatFormSection(answers);
+  if (!formatted.ok) {
+    return formatted;
+  }
+
+  const trimmedAnswers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(answers)) {
+    trimmedAnswers[name] = value.trim();
+  }
+
+  const nextSections: readonly PmdSection[] = document.sections.map((section) => {
+    if (section.kind !== 'form') {
+      return section;
+    }
+    return {
+      ...section,
+      rawSlice: formatted.value,
+      parsedData: trimmedAnswers,
+      isDirty: true,
+    };
+  });
+
+  return Result.Ok({
+    document: {
+      ...document,
+      sections: nextSections,
+    },
+    warnings: [],
   });
 }
 

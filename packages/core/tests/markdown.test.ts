@@ -27,7 +27,8 @@ describe('@pmd-tools/core markdown sanitizer, logger & auth hooks', () => {
     expect(html).not.toContain('<script>');
     expect(html).not.toContain('javascript:');
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
-    expect(html).toContain('pmd-form-badge');
+    expect(html).toContain('<input type="text" class="pmd-field" data-pmd-field-name="full-name"');
+    expect(html).toContain('<input type="checkbox" class="pmd-field" data-pmd-field-name="terms"');
     expect(html).toContain('pmd-page-badge');
     expect(html).toContain('%PMD:end');
 

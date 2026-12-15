@@ -65,6 +65,7 @@ export type PmdErrorCode =
   | 'MISSING_REQUIRED_SECTION'
   | 'DUPLICATE_SECTION'
   | 'BAD_META'
+  | 'BAD_FORM'
   | 'BAD_ASSET_HEADER'
   | 'DUPLICATE_ASSET_ID'
   | 'BAD_BASE64'
