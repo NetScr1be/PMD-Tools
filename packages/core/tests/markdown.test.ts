@@ -62,6 +62,21 @@ describe('@pmd-tools/core markdown sanitizer, logger & auth hooks', () => {
     expect(logger.getEntries()).toHaveLength(1);
   });
 
+  it('does not wrap a `::: table` directive in a literal <table> tag (real bug: nested <table><table> is invalid HTML and gets silently hoisted apart by browser DOM parsers)', () => {
+    const body = [
+      '::: table',
+      '| Item | Qty |',
+      '| --- | --- |',
+      '| Widgets | 3 |',
+      ':::',
+    ].join('\n');
+
+    const html = renderPmdBodyToHtml(body);
+    expect(html).not.toMatch(/<table[^>]*data-pmd-directive="table"[^>]*>\s*<table/);
+    expect(html).toContain('data-pmd-directive="table"');
+    expect(html.match(/<table/g)).toHaveLength(1);
+  });
+
   it('initializes NoOpAuthProvider in alpha AuthSlot', async () => {
     const slot = createAlphaAuthSlot();
     const state = await slot.identityProvider.getIdentity();

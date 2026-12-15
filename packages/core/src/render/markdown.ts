@@ -15,6 +15,13 @@ interface ParsedAttributes {
 }
 
 const SAFE_ELEMENT_NAME_RE = /^[a-z][a-z0-9-]*$/;
+// Directive names never used as their own literal wrapper tag: script/iframe/object/embed
+// for XSS reasons; table because a `::: table` directive wrapping an actual Markdown table
+// (a natural, expected authoring pattern) produces nested <table><table>...</table></table>
+// markup, which browsers' HTML parsers silently hoist the inner <table> OUT of the outer one
+// to fix -- confirmed via a real DOM parse, not assumed -- breaking the wrapper's containment
+// and leaving the inner table with no data-pmd-directive marker at all. Falls back to <div>.
+const UNSAFE_DIRECTIVE_TAG_NAMES = ['script', 'iframe', 'object', 'embed', 'table'];
 const DANGEROUS_TAG_RE = /<\/?(?:script|iframe|object|embed)\b[^>]*>/gi;
 const DANGEROUS_PAIRED_TAG_RE = /<(script|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
 const EVENT_ATTR_RE = /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
@@ -218,7 +225,7 @@ function renderInlines(text: string, assets: ReadonlyMap<string, ResolvedAsset>)
           `<span class="pmd-page-badge" title="Page reference">[page: ${escapeHtml(targetId)}]</span>`,
         )}`;
       }
-      const safeTag = SAFE_ELEMENT_NAME_RE.test(name) && !['script', 'iframe', 'object', 'embed'].includes(name)
+      const safeTag = SAFE_ELEMENT_NAME_RE.test(name) && !UNSAFE_DIRECTIVE_TAG_NAMES.includes(name)
         ? name
         : 'span';
       const inner = content !== undefined ? renderInlines(content, assets) : '';
@@ -382,7 +389,7 @@ function renderBlockLines(lines: readonly string[], assets: ReadonlyMap<string, 
         }
         i += 1;
       }
-      const safeTag = SAFE_ELEMENT_NAME_RE.test(name) && !['script', 'iframe', 'object', 'embed'].includes(name)
+      const safeTag = SAFE_ELEMENT_NAME_RE.test(name) && !UNSAFE_DIRECTIVE_TAG_NAMES.includes(name)
         ? name
         : 'div';
       const innerHtml = renderBlockLines(innerLines, assets);
@@ -398,7 +405,7 @@ function renderBlockLines(lines: readonly string[], assets: ReadonlyMap<string, 
       if (name === 'page-break') {
         out.push('<hr class="pmd-page-break" data-pmd-directive="page-break" />');
       } else {
-        const safeTag = SAFE_ELEMENT_NAME_RE.test(name) && !['script', 'iframe', 'object', 'embed'].includes(name)
+        const safeTag = SAFE_ELEMENT_NAME_RE.test(name) && !UNSAFE_DIRECTIVE_TAG_NAMES.includes(name)
           ? name
           : 'div';
         out.push(`<${safeTag} data-pmd-directive="${escapeHtml(name)}"${formatHtmlAttrs(attrs)}></${safeTag}>`);
