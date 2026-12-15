@@ -823,7 +823,7 @@ export function buildShadowPreviewContent(
   const otherMeta = metaEntries
     .filter((e) => e.key !== 'title')
     .map((e) => `<span><strong>${escapeHtml(e.key)}:</strong> ${escapeHtml(e.value)}</span>`)
-    .join('');
+    .join(' ');
 
   const hasOpaque = pmdDoc.sections.some((s) => s.isOpaqueAlpha);
   const isStaleLayout = warnings.includes('STALE_LAYOUT_UNRECOMPUTED');
@@ -834,8 +834,15 @@ export function buildShadowPreviewContent(
     .filter(Boolean)
     .join('');
 
+  const formSection = pmdDoc.sections.find((s) => s.kind === 'form');
+  const formAnswers = new Map(
+    formSection?.parsedData && typeof formSection.parsedData === 'object' && !Array.isArray(formSection.parsedData)
+      ? Object.entries(formSection.parsedData as Record<string, string>)
+      : [],
+  );
+
   const previewCss = styleCss ? preparePreviewStylesheet(styleCss, assets) : '';
-  const bodyHtml = renderPmdBodyToHtml(bodyText, assets);
+  const bodyHtml = renderPmdBodyToHtml(bodyText, assets, formAnswers);
 
   const html = [
     `<style>${BASE_SHADOW_PREVIEW_CSS}\n${previewCss}</style>`,

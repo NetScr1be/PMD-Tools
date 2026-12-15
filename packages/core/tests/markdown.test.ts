@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildShadowPreviewContent,
   createAlphaAuthSlot,
   createLogger,
+  parseDocument,
   preparePreviewStylesheet,
   renderPmdBodyToHtml,
   sanitizeHtmlFragment,
@@ -129,5 +131,36 @@ describe('@pmd-tools/core markdown sanitizer, logger & auth hooks', () => {
     const slot = createAlphaAuthSlot();
     const state = await slot.identityProvider.getIdentity();
     expect(state).toEqual({ authenticated: false, mode: 'alpha-local' });
+  });
+});
+
+describe('buildShadowPreviewContent', () => {
+  it('separates meta fields with real whitespace, not run together (real bug: .join(\'\') produced "2026-12-15lang:")', () => {
+    const parsed = parseDocument(
+      '%PMD-0.1\n%PMD:meta\ntitle: T\ndate: 2026-12-15\nlang: en\n%PMD:body\nhi\n%PMD:end\n',
+    );
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const { html } = buildShadowPreviewContent(parsed.value, []);
+    expect(html).not.toMatch(/2026-12-15lang/);
+    expect(html).toContain('2026-12-15');
+    expect(html).toContain('lang');
+  });
+
+  it('threads %PMD:form answers into field/check/choice rendering (real bug: Basic Preview always rendered empty/unchecked)', () => {
+    const parsed = parseDocument(
+      [
+        '%PMD-0.1',
+        '%PMD:meta\ntitle: T',
+        '%PMD:body\nName: :field{name=who}\n\n:check{name=ok} done',
+        '%PMD:form\nwho: Ada\nok: yes',
+        '%PMD:end\n',
+      ].join('\n'),
+    );
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const { html } = buildShadowPreviewContent(parsed.value, []);
+    expect(html).toContain('value="Ada"');
+    expect(/data-pmd-field-name="ok"[^>]*checked/.test(html)).toBe(true);
   });
 });
