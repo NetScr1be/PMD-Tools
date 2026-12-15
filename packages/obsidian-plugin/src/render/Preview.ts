@@ -54,7 +54,15 @@ export function renderPmdShadowPreview(
     }
   }
 
+  // Real bug found 2026-12-15: a bare `<style>` tag at the start of an HTML
+  // string is hoisted into the parsed document's <head> by the HTML parsing
+  // spec, regardless of where it appears in the source string. Reading only
+  // parsed.body.childNodes silently dropped every <style> tag -- base reset
+  // CSS and the document's own %PMD:style section both -- so the preview
+  // rendered with zero styling applied. Masked until now because this gate's
+  // own test (shadow-isolation.test.ts) never actually ran: the project's
+  // vitest environment had no DOMParser global at all until this same pass.
   const parsed = new DOMParser().parseFromString(html, "text/html");
-  shadow.replaceChildren(...Array.from(parsed.body.childNodes));
+  shadow.replaceChildren(...Array.from(parsed.head.childNodes), ...Array.from(parsed.body.childNodes));
   return shadow;
 }

@@ -1,9 +1,22 @@
+// @vitest-environment jsdom
+// Only this file needs a real DOM: renderPmdShadowPreview uses the real
+// DOMParser global internally, which the project's default 'node' test
+// environment (vitest.config.ts) doesn't provide. The Fake* classes below
+// are independent of jsdom -- this directive adds just the one missing
+// global, not a wholesale environment switch for every test file.
 import { describe, expect, it } from 'vitest';
 import { parseDocument, updateBodySection } from '@pmd-tools/core';
 import { renderPmdShadowPreview } from '../src/render/Preview.js';
 
 class FakeShadowRoot {
   public innerHTML = '';
+  public replaceChildren(...nodes: Node[]): void {
+    const container = document.createElement('div');
+    for (const node of nodes) {
+      container.appendChild(node);
+    }
+    this.innerHTML = container.innerHTML;
+  }
 }
 
 class FakeElement {
