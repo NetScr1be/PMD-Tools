@@ -60,3 +60,31 @@ export {
   renderPmdBodyToHtml,
   sanitizeHtmlFragment,
 } from './render/markdown.js';
+
+export {
+  add,
+  divide,
+  formatFixed,
+  fromInteger,
+  makeRational,
+  multiply,
+  parseNumberLiteral,
+  roundHalfAwayFromZero,
+  subtract,
+  type Rational,
+  type RationalResult,
+} from './formula/rational.js';
+
+export {
+  parseFormula,
+  type FormulaNode,
+  type FormulaParseResult,
+} from './formula/grammar.js';
+
+export {
+  evaluateFormula,
+  type EvalContext,
+  type EvalResult,
+  type EvalValue,
+  type FormulaTableModel,
+} from './formula/evaluate.js';
