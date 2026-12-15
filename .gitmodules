@@ -1,3 +1,6 @@
 [submodule "docs/pmd-spec"]
 	path = docs/pmd-spec
 	url = https://github.com/portable-markdown/spec.git
+[submodule "packages/pwa-editor"]
+	path = packages/pwa-editor
+	url = https://github.com/NetScr1be/pmd-pwa-editor.git
