@@ -236,7 +236,9 @@ function renderInlines(text: string, assets: ReadonlyMap<string, ResolvedAsset>)
   // 8. Soft breaks inside paragraph become spaces.
   work = work.replace(/\n/g, ' ');
 
-  // 9. Restore protected inline tokens.
+  // 9. Restore protected inline tokens. \u0000 is the sentinel delimiter
+  // chosen at line 167 precisely because it cannot appear in real markdown text.
+  // eslint-disable-next-line no-control-regex -- intentional sentinel, not an accidental control char
   return work.replace(/\u0000TOK(\d+)\u0000/g, (_m, idxStr: string) => tokens[Number(idxStr)] ?? '');
 }
 

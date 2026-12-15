@@ -38,7 +38,7 @@ export function renderPmdShadowPreview(
   const shadow = hostElement.shadowRoot ?? hostElement.attachShadow({ mode: 'open' });
   const { html, styleCss, assets } = buildShadowPreviewContent(options.document, options.warnings);
 
-  if (styleCss && typeof FontFace !== 'undefined' && typeof globalThis.document !== 'undefined') {
+  if (styleCss && typeof FontFace !== 'undefined' && typeof activeDocument !== 'undefined') {
     for (const descriptor of extractFontFaceDescriptors(styleCss, assets)) {
       try {
         const face = new FontFace(descriptor.family, descriptor.sourceCssUrl, {
@@ -46,7 +46,7 @@ export function renderPmdShadowPreview(
           style: descriptor.style,
         });
         void face.load().then((loaded) => {
-          globalThis.document.fonts?.add(loaded);
+          activeDocument.fonts?.add(loaded);
         });
       } catch {
         // Ignore unsupported font descriptors in Alpha visual styling.

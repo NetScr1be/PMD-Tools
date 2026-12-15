@@ -14,8 +14,8 @@ import type { PmdDocument } from '../ast/types.js';
  * @Invariants In `v0.1.0-alpha`, `authenticated` is always `false` and `mode` is `'alpha-local'`.
  */
 export interface IdentityState {
-  readonly authenticated: false | boolean;
-  readonly mode: 'alpha-local' | string;
+  readonly authenticated: boolean;
+  readonly mode: string;
   readonly subjectId?: string;
 }
 

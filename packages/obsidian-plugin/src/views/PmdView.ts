@@ -119,16 +119,12 @@ export class PmdView extends TextFileView {
     pillsEl.replaceChildren();
 
     if (this.parsedDoc.sections.some((s) => s.isOpaqueAlpha)) {
-      const preserved = document.createElement('span');
-      preserved.className = 'pmd-pill';
-      preserved.textContent = 'Preserved (Read-Only in Alpha)';
-      pillsEl.appendChild(preserved);
+      pillsEl.appendChild(
+        createSpan({ cls: 'pmd-pill', text: 'Preserved (Read-Only in Alpha)' }),
+      );
     }
     if (this.warnings.includes('STALE_LAYOUT_UNRECOMPUTED')) {
-      const stale = document.createElement('span');
-      stale.className = 'pmd-pill pmd-pill-warn';
-      stale.textContent = 'Stale Layout';
-      pillsEl.appendChild(stale);
+      pillsEl.appendChild(createSpan({ cls: 'pmd-pill pmd-pill-warn', text: 'Stale Layout' }));
     }
   }
 

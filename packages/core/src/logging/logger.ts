@@ -103,10 +103,13 @@ export function createLogger(
         console.error(formatted);
       } else if (level === 'WARN') {
         console.warn(formatted);
-      } else if (level === 'DEBUG' || level === 'TRACE') {
-        console.debug(formatted);
       } else {
-        console.info(formatted);
+        // INFO/DEBUG/TRACE all route through console.debug -- Obsidian's
+        // plugin guidelines specifically disallow console.info/console.log
+        // (unnecessary console noise), but console.debug is permitted since
+        // most browsers hide it from the console by default unless verbose
+        // logging is explicitly enabled.
+        console.debug(formatted);
       }
     }
 
