@@ -157,4 +157,16 @@ describe('Gate G-01 & G-06: Lossless Round-Trip & Unhandled Passthrough', () => 
       expect(bad.error.code).toBe('UNESCAPED_MARKER_IN_CONTENT');
     }
   });
+
+  it('REQ-CORE-05: a malformed %PMD:form section falls back to opaque/preserved instead of failing the whole document (real regression -- samples/pmd-protocol-tour.pmd predates real form parsing and has placeholder JSON content)', () => {
+    const raw = fs.readFileSync(path.resolve('samples/pmd-protocol-tour.pmd'), 'utf8');
+    const parsed = parseDocument(raw);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const formSection = parsed.value.sections.find((s) => s.kind === 'form');
+    expect(formSection?.isOpaqueAlpha).toBe(true);
+    expect(formSection?.parsedData).toBeNull();
+    expect(formSection?.rawSlice).toContain('schemaVersion');
+  });
 });

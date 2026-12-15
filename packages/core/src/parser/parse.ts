@@ -449,6 +449,15 @@ export function parseDocument(input: string | Uint8Array): Result<PmdDocument, P
 
     let parsedData: PmdSection['parsedData'] = null;
     let metaEntries: readonly PmdMetaEntry[] | undefined;
+    // Per REQ-CORE-05: an unhandled/malformed section MUST NOT crash the
+    // whole document. A %PMD:form section is now genuinely parsed (see
+    // parseFormLines below), but a real document written before that was
+    // true (samples/pmd-protocol-tour.pmd's own placeholder JSON content,
+    // confirmed live) doesn't conform to the real "name: value" format --
+    // that's a malformed *section*, not an invalid *document*: fall back
+    // to opaque/preserved for just this section rather than failing the
+    // entire parse, exactly like layout/comments/signature already do.
+    let formFellBackToOpaque = false;
 
     if (kind === 'meta') {
       const metaRes = parseMetaLines(payloadText, headerLineObj.lineNumber + 1);
@@ -461,10 +470,11 @@ export function parseDocument(input: string | Uint8Array): Result<PmdDocument, P
       parsedData = payloadText;
     } else if (kind === 'form') {
       const formRes = parseFormLines(payloadText, headerLineObj.lineNumber + 1);
-      if (!formRes.ok) {
-        return formRes;
+      if (formRes.ok) {
+        parsedData = formRes.value;
+      } else {
+        formFellBackToOpaque = true;
       }
-      parsedData = formRes.value;
     } else if (kind === 'asset' && assetHeader) {
       if (seenAssetIds.has(assetHeader.id)) {
         return Result.Err({
@@ -494,7 +504,7 @@ export function parseDocument(input: string | Uint8Array): Result<PmdDocument, P
       metaEntries,
       assetHeader,
       isDirty: false,
-      isOpaqueAlpha: OPAQUE_ALPHA_KINDS.has(kind),
+      isOpaqueAlpha: OPAQUE_ALPHA_KINDS.has(kind) || formFellBackToOpaque,
     });
   }
 
