@@ -54,6 +54,7 @@ export function renderPmdShadowPreview(
     }
   }
 
-  shadow.innerHTML = html;
+  const parsed = new DOMParser().parseFromString(html, "text/html");
+  shadow.replaceChildren(...Array.from(parsed.body.childNodes));
   return shadow;
 }
