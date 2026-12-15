@@ -62,6 +62,53 @@ describe('@pmd-tools/core markdown sanitizer, logger & auth hooks', () => {
     expect(logger.getEntries()).toHaveLength(1);
   });
 
+  it('renders a `::: table` directive using the real formula/column engine, reproducing the spec\'s own worked invoice example with zero formula errors', () => {
+    const body = [
+      '::: table',
+      ':: column {name=item}',
+      ':: column {name=qty type=number}',
+      ':: column {name=price type=number decimals=2 unit=EUR}',
+      ':: column {name=net type=number decimals=2 unit=EUR is="qty * price"}',
+      '',
+      '| Item | Qty | Unit price | Net |',
+      '|:--|--:|--:|--:|',
+      '| Paper, A4 | 12 | 4.50 | 54.00 |',
+      '| Toner | 20 | 61.90 | 1238.00 |',
+      '| Subtotal | | | 1292.00 | {name=subtotal is="sum(above)"}',
+      '| VAT 22% | | | 284.24 | {name=vat is="round(subtotal * 0.22, 2)"}',
+      '| Total | | | 1576.24 | {is="subtotal + vat"}',
+      ':::',
+    ].join('\n');
+
+    const html = renderPmdBodyToHtml(body);
+    expect(html).toContain('data-pmd-directive="table"');
+    expect(html).not.toContain('data-pmd-wrong-value');
+    expect(html).not.toContain('is="qty * price"'); // the formula text itself is never leaked as visible content
+    expect(html).toContain('54.00');
+    expect(html).toContain('1576.24');
+    expect(html.match(/<table/g)).toHaveLength(1); // still no nested-table bug
+  });
+
+  it('flags a wrong stated value on the real cell, via the real validator, not a silent recalculation', () => {
+    const body = [
+      '::: table',
+      ':: column {name=item}',
+      ':: column {name=qty type=number}',
+      ':: column {name=price type=number decimals=2 unit=EUR}',
+      ':: column {name=net type=number decimals=2 unit=EUR is="qty * price"}',
+      '',
+      '| Item | Qty | Unit price | Net |',
+      '|:--|--:|--:|--:|',
+      '| Paper, A4 | 12 | 4.50 | 99.99 |',
+      ':::',
+    ].join('\n');
+
+    const html = renderPmdBodyToHtml(body);
+    expect(html).toContain('data-pmd-wrong-value="true"');
+    expect(html).toContain('54.00'); // the correct value is named in the diagnostic, not substituted in
+    expect(html).toContain('99.99'); // the stored (wrong) value is still what's displayed
+  });
+
   it('does not wrap a `::: table` directive in a literal <table> tag (real bug: nested <table><table> is invalid HTML and gets silently hoisted apart by browser DOM parsers)', () => {
     const body = [
       '::: table',

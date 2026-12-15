@@ -7,6 +7,7 @@
 
 import { resolveAssets, type ResolvedAsset } from '../assets/resolver.js';
 import type { PmdDocument, PmdWarningCode } from '../ast/types.js';
+import { checkTableFormulas, parseTableDirective, type ParsedTable, type TableError } from '../table/parse.js';
 
 export interface ParsedAttributes {
   readonly id?: string;
@@ -334,6 +335,69 @@ export function renderPmdBodyToHtml(
   return sanitizeHtmlFragment(html);
 }
 
+/**
+ * Renders a `::: table {attrs}` directive using the real SPEC.md §3.5
+ * parser/validator (`../table/parse.js`), not the generic container-
+ * directive path -- so typed columns and formulas are actually checked,
+ * not just displayed as plain Markdown table text.
+ */
+function renderTableDirective(
+  innerLines: readonly string[],
+  directiveAttrs: ParsedAttributes,
+  assets: ReadonlyMap<string, ResolvedAsset>,
+): string {
+  const parsed = parseTableDirective(innerLines);
+  const attrHtml = formatHtmlAttrs(directiveAttrs);
+
+  if (!parsed.ok) {
+    const items = parsed.errors.map((e: TableError) => `<li>${escapeHtml(e.code)}: ${escapeHtml(e.message)}</li>`).join('');
+    return `<div data-pmd-directive="table" data-pmd-invalid="true"${attrHtml}><ul class="pmd-table-errors">${items}</ul></div>`;
+  }
+
+  const table: ParsedTable = parsed.value;
+  const formulaErrors = checkTableFormulas(table);
+  const wrongValueByCell = new Map<string, string>();
+  for (const e of formulaErrors) {
+    if (e.code !== 'wrong-value') continue;
+    const match = /^Row (\d+), column "([^"]+)"/.exec(e.message);
+    if (match) wrongValueByCell.set(`${match[1]}:${match[2]}`, e.message);
+  }
+
+  const headerHtml = table.headerRow
+    ? `<thead><tr>${table.headerRow.map((h) => `<th>${renderInlines(h, assets)}</th>`).join('')}</tr></thead>`
+    : '';
+
+  const colNames = table.columns.map((c) => c.name);
+  const bodyHtml = table.rows
+    .map((row, rowIdx) => {
+      const cellsHtml = row.cells
+        .map((cellText, colIdx) => {
+          const colName = colNames[colIdx];
+          const flaggedKey = colName ? `${rowIdx + 1}:${colName}` : null;
+          const flagged = flaggedKey ? wrongValueByCell.get(flaggedKey) : undefined;
+          const flagAttr = flagged ? ` data-pmd-wrong-value="true" title="${escapeHtml(flagged)}"` : '';
+          return `<td${flagAttr}>${renderInlines(cellText, assets)}</td>`;
+        })
+        .join('');
+      return `<tr>${cellsHtml}</tr>`;
+    })
+    .join('');
+
+  const captionHtml = table.caption ? `<p class="pmd-table-caption">${renderInlines(table.caption, assets)}</p>` : '';
+  const errorBannerHtml =
+    formulaErrors.length > 0
+      ? `<ul class="pmd-table-errors">${formulaErrors.map((e) => `<li>${escapeHtml(e.code)}: ${escapeHtml(e.message)}</li>`).join('')}</ul>`
+      : '';
+
+  return (
+    `<div data-pmd-directive="table"${attrHtml}>` +
+    `<table>${headerHtml}<tbody>${bodyHtml}</tbody></table>` +
+    errorBannerHtml +
+    captionHtml +
+    `</div>`
+  );
+}
+
 function renderBlockLines(lines: readonly string[], assets: ReadonlyMap<string, ResolvedAsset>): string {
   const out: string[] = [];
   let i = 0;
@@ -389,6 +453,11 @@ function renderBlockLines(lines: readonly string[], assets: ReadonlyMap<string, 
         }
         i += 1;
       }
+      if (name === 'table') {
+        out.push(renderTableDirective(innerLines, attrs, assets));
+        continue;
+      }
+
       const safeTag = SAFE_ELEMENT_NAME_RE.test(name) && !UNSAFE_DIRECTIVE_TAG_NAMES.includes(name)
         ? name
         : 'div';
