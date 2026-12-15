@@ -36,7 +36,7 @@ const OPAQUE_ALPHA_KINDS = new Set<PmdSectionKind>(['layout', 'form', 'comments'
 /**
  * Validates that a string represents a real calendar date (and optional zoned timestamp).
  */
-function isValidPmdDate(value: string): boolean {
+export function isValidPmdDate(value: string): boolean {
   const match = DATE_RE.exec(value);
   if (!match) {
     return false;

@@ -8,7 +8,7 @@
 import { resolveAssets, type ResolvedAsset } from '../assets/resolver.js';
 import type { PmdDocument, PmdWarningCode } from '../ast/types.js';
 
-interface ParsedAttributes {
+export interface ParsedAttributes {
   readonly id?: string;
   readonly classes: readonly string[];
   readonly attrs: Readonly<Record<string, string>>;
@@ -67,7 +67,7 @@ export function sanitizeHtmlFragment(html: string): string {
 /**
  * Parses a PMD attribute block `{#id .class key=val key="quoted"}`.
  */
-function parseAttributes(raw: string): ParsedAttributes {
+export function parseAttributes(raw: string): ParsedAttributes {
   let id: string | undefined;
   const classes: string[] = [];
   const attrs: Record<string, string> = {};
@@ -138,7 +138,7 @@ function parseAttributes(raw: string): ParsedAttributes {
 /**
  * Formats safe `id`, `class`, and `lang` HTML attributes from parsed PMD attributes.
  */
-function formatHtmlAttrs(parsed: ParsedAttributes): string {
+export function formatHtmlAttrs(parsed: ParsedAttributes): string {
   const parts: string[] = [];
   if (parsed.id && /^[a-zA-Z0-9._-]+$/.test(parsed.id)) {
     parts.push(`id="${escapeHtml(parsed.id)}"`);
@@ -271,7 +271,7 @@ function splitTrailingAttributes(line: string): { text: string; attrs: ParsedAtt
 /**
  * Splits a PMD pipe table row into trimmed cell contents while respecting `\|` escapes.
  */
-function splitTableRow(line: string): { cells: string[]; rowAttrs: ParsedAttributes } {
+export function splitTableRow(line: string): { cells: string[]; rowAttrs: ParsedAttributes } {
   let working = line.trim();
   let rowAttrs: ParsedAttributes = { classes: [], attrs: {} };
 
@@ -308,7 +308,7 @@ function splitTableRow(line: string): { cells: string[]; rowAttrs: ParsedAttribu
   return { cells, rowAttrs };
 }
 
-function isTableDelimiterLine(line: string): boolean {
+export function isTableDelimiterLine(line: string): boolean {
   const trimmed = line.trim();
   if (!trimmed.startsWith('|') || !trimmed.endsWith('|')) {
     return false;

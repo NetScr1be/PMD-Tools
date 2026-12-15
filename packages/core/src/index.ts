@@ -88,3 +88,19 @@ export {
   type EvalValue,
   type FormulaTableModel,
 } from './formula/evaluate.js';
+
+export {
+  isValidDateCell,
+  isValidNumberCell,
+  parseNumberCellExact,
+} from './table/cells.js';
+
+export {
+  checkTableFormulas,
+  parseTableDirective,
+  type ColumnSpec,
+  type ParsedTable,
+  type TableDataRow,
+  type TableError,
+  type TableErrorCode,
+} from './table/parse.js';
