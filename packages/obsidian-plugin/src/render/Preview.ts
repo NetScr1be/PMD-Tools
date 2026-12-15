@@ -5,12 +5,15 @@
  * Portable Markdown Basic Layout Preview inside Obsidian Desktop & Mobile.
  */
 
+// Relative import -- see main.ts for why (Obsidian's reviewer lints raw
+// source without `npm install`, so the '@pmd-tools/core' workspace symlink
+// never exists there; this path resolves without it).
 import {
   buildShadowPreviewContent,
   extractFontFaceDescriptors,
   type PmdDocument,
   type PmdWarningCode,
-} from '@pmd-tools/core';
+} from '../../../core/src/index.js';
 
 /**
  * Options controlling Alpha Basic Layout Preview rendering.

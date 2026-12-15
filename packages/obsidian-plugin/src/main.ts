@@ -6,7 +6,16 @@
  */
 
 import { Menu, Plugin, TAbstractFile, TFolder, normalizePath } from 'obsidian';
-import { createLogger } from '@pmd-tools/core';
+// Relative import, not the '@pmd-tools/core' package name: Obsidian's plugin
+// review bot clones the repo and lints the raw TS source WITHOUT running
+// `npm install` first, so the npm-workspace symlink this package name relies
+// on (node_modules/@pmd-tools/core) never exists in that environment. A
+// plain relative path resolves on any bare clone with no install step.
+// Verified 2026-12-14: removing the symlink locally reproduces the exact
+// `no-unsafe-*` cluster the real review reported; restoring it clears it.
+// The shipped main.js is unaffected either way -- esbuild already bundles
+// @pmd-tools/core's source into it (it's not in the `external` list).
+import { createLogger } from '../../core/src/index.js';
 import { PMD_VIEW_TYPE, PmdView } from './views/PmdView.js';
 
 const logger = createLogger('obsidian-plugin', 'v0.1.0-alpha');
