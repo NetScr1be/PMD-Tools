@@ -18,7 +18,25 @@ await esbuild.build({
   target: 'es2022',
   sourcemap: false,
   minify: false,
-  external: ['obsidian', '@codemirror/state', '@codemirror/view'],
+  // Obsidian provides all of these as globals at runtime (same convention
+  // the official obsidian-sample-plugin uses, confirmed against
+  // references/obsidian-sample-plugin/esbuild.config.mjs) -- externalizing
+  // them avoids bundling a second CodeMirror instance that wouldn't share
+  // state with Obsidian's own editor.
+  external: [
+    'obsidian',
+    '@codemirror/autocomplete',
+    '@codemirror/collab',
+    '@codemirror/commands',
+    '@codemirror/language',
+    '@codemirror/lint',
+    '@codemirror/search',
+    '@codemirror/state',
+    '@codemirror/view',
+    '@lezer/common',
+    '@lezer/highlight',
+    '@lezer/lr',
+  ],
   logLevel: 'info',
 });
 
