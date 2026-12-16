@@ -6,6 +6,7 @@
  */
 
 import {
+  PMD_SECTION_ORDER,
   Result,
   type PmdDocument,
   type PmdMetaEntry,
@@ -180,6 +181,43 @@ export function updateFormSection(
   const trimmedAnswers: Record<string, string> = {};
   for (const [name, value] of Object.entries(answers)) {
     trimmedAnswers[name] = value.trim();
+  }
+
+  const hasFormSection = document.sections.some((section) => section.kind === 'form');
+
+  // A document with `:field`/`:check`/`:choice` directives in its body but
+  // no `%PMD:form` section yet (real bug this fixes: `.map()` alone can only
+  // ever update an EXISTING section -- with none present it silently
+  // returned `Result.Ok` having written nothing at all, so every field edit
+  // on such a document was lost on reopen with no error ever shown).
+  if (!hasFormSection) {
+    const newSection: PmdSection = {
+      kind: 'form',
+      rawSlice: formatted.value,
+      parsedData: trimmedAnswers,
+      isDirty: true,
+      isOpaqueAlpha: false,
+    };
+    const formOrder = PMD_SECTION_ORDER.form;
+    const insertAt = document.sections.findIndex(
+      (section) => PMD_SECTION_ORDER[section.kind] > formOrder,
+    );
+    const nextSections: readonly PmdSection[] =
+      insertAt === -1
+        ? [...document.sections, newSection]
+        : [
+            ...document.sections.slice(0, insertAt),
+            newSection,
+            ...document.sections.slice(insertAt),
+          ];
+
+    return Result.Ok({
+      document: {
+        ...document,
+        sections: nextSections,
+      },
+      warnings: [],
+    });
   }
 
   const nextSections: readonly PmdSection[] = document.sections.map((section) => {

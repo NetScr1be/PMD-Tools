@@ -4,3 +4,6 @@
 [submodule "packages/pwa-editor"]
 	path = packages/pwa-editor
 	url = https://github.com/NetScr1be/pmd-pwa-editor.git
+[submodule "references/obsidian-sample-plugin"]
+	path = references/obsidian-sample-plugin
+	url = https://github.com/obsidianmd/obsidian-sample-plugin.git

@@ -18,8 +18,6 @@ import { Menu, Plugin, TAbstractFile, TFolder, normalizePath } from 'obsidian';
 import { createLogger } from '../../core/src/index.js';
 import { PMD_VIEW_TYPE, PmdView } from './views/PmdView.js';
 
-const logger = createLogger('obsidian-plugin', 'v0.1.0-alpha');
-
 function buildInitialPmdContent(title: string): string {
   return [
     '%PMD-0.1',
@@ -43,8 +41,15 @@ function buildInitialPmdContent(title: string): string {
  * @FailureModes Logs lifecycle errors without crashing the host vault.
  */
 export default class PortableMarkdownPlugin extends Plugin {
+  // Read from the installed manifest rather than a hardcoded literal, so
+  // log lines always match what's actually running (real bug: a fixed
+  // version string here never changed across real releases, so logs always
+  // claimed an old build number regardless of the installed version -- the
+  // kind of stale version string Obsidian's plugin review scan flags).
+  private readonly logger = createLogger('obsidian-plugin', `v${this.manifest.version}`);
+
   public override async onload(): Promise<void> {
-    this.registerView(PMD_VIEW_TYPE, (leaf) => new PmdView(leaf));
+    this.registerView(PMD_VIEW_TYPE, (leaf) => new PmdView(leaf, this.manifest.version));
     this.registerExtensions(['pmd'], PMD_VIEW_TYPE);
 
     this.addCommand({
@@ -85,11 +90,11 @@ export default class PortableMarkdownPlugin extends Plugin {
       ),
     );
 
-    logger.info('Portable Markdown plugin loaded');
+    this.logger.info('Portable Markdown plugin loaded');
   }
 
   public override onunload(): void {
-    logger.info('Portable Markdown plugin unloaded');
+    this.logger.info('Portable Markdown plugin unloaded');
   }
 
   private async createNewPmdNote(folderPath: string): Promise<void> {

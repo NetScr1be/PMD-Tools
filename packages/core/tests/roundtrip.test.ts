@@ -146,6 +146,39 @@ describe('Gate G-01 & G-06: Lossless Round-Trip & Unhandled Passthrough', () => 
     expect(serialized.value).toContain(':field{name=reviewer}'); // body text verbatim
   });
 
+  it('updateFormSection inserts a new %PMD:form section when none exists yet (real regression: a document with :field directives but no form section yet silently wrote nothing)', async () => {
+    const fixture = [
+      '%PMD-0.1\n',
+      '%PMD:meta\ntitle: No Form Section Yet\n',
+      '%PMD:body\nReviewer: :field{name=reviewer}\n',
+      '%PMD:comments\n::: comment {#c1 by="Sam"}\nHi\n:::\n',
+      '%PMD:end\n',
+    ].join('');
+
+    const parsed = parseDocument(fixture);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.value.sections.some((s) => s.kind === 'form')).toBe(false);
+
+    const formTransition = updateFormSection(parsed.value, { reviewer: 'Ada Lovelace' });
+    expect(formTransition.ok).toBe(true);
+    if (!formTransition.ok) return;
+
+    const kinds = formTransition.value.document.sections.map((s) => s.kind);
+    // Inserted in canonical container order (SPEC.md section 2): after body/style/asset/layout, before comments/signature.
+    expect(kinds).toEqual(['meta', 'body', 'form', 'comments']);
+
+    const newFormSection = formTransition.value.document.sections.find((s) => s.kind === 'form');
+    expect(newFormSection?.parsedData).toEqual({ reviewer: 'Ada Lovelace' });
+    expect(newFormSection?.isDirty).toBe(true);
+
+    const serialized = await serializeDocument(formTransition.value.document);
+    expect(serialized.ok).toBe(true);
+    if (!serialized.ok) return;
+    expect(serialized.value).toContain('%PMD:form\nreviewer: Ada Lovelace\n');
+    expect(serialized.value.indexOf('%PMD:form')).toBeLessThan(serialized.value.indexOf('%PMD:comments'));
+  });
+
   it('rejects unescaped %PMD: lines when updating body', () => {
     const parsed = parseDocument('%PMD-0.1\n%PMD:meta\ntitle: T\n%PMD:body\nhi\n%PMD:end\n');
     expect(parsed.ok).toBe(true);

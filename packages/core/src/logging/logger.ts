@@ -17,7 +17,7 @@ export type LogLevel = 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'FATAL';
  * Structured operational log entry retained in the in-memory ring buffer.
  *
  * @Purpose Allows Obsidian/PWA diagnostics without filesystem access.
- * @Invariants `formatted` follows `YYYY-MM-DD HH:MM:SS TZ [LEVEL] <component> v0.1.0-alpha: <message>`.
+ * @Invariants `formatted` follows `YYYY-MM-DD HH:MM:SS TZ [LEVEL] <component> <version>: <message>`.
  */
 export interface LogEntry {
   readonly timestamp: string;
@@ -44,7 +44,6 @@ export interface PmdLogger {
   clear(): void;
 }
 
-const DEFAULT_VERSION = 'v0.1.0-alpha';
 const MAX_RING_ENTRIES = 250;
 
 /**
@@ -71,12 +70,12 @@ export function formatOperationalTimestamp(date: Date = new Date()): string {
  *
  * @Purpose Provides console + ring-buffer logging with mandatory component version provenance.
  * @Invariants Ring buffer retains at most 250 recent entries; never accesses filesystem APIs.
- * @Parameters `component` Component identifier; `version` Semantic version tag; `emitToConsole` Whether to write to `console`.
+ * @Parameters `component` Component identifier; `version` Semantic version tag -- callers must pass the real installed/package version, not a literal (a hardcoded literal here previously went stale across releases and tripped Obsidian's plugin review scan); `emitToConsole` Whether to write to `console`.
  * @FailureModes None.
  */
 export function createLogger(
   component: string,
-  version: string = DEFAULT_VERSION,
+  version: string,
   emitToConsole: boolean = true,
 ): PmdLogger {
   const entries: LogEntry[] = [];
