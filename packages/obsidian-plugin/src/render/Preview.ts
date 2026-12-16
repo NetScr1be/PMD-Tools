@@ -24,6 +24,13 @@ import {
 export interface PreviewRenderOptions {
   readonly document: PmdDocument;
   readonly warnings: readonly PmdWarningCode[];
+  /**
+   * Fired whenever a rendered `:field`/`:check`/`:choice` input changes.
+   * `value` is already in `%PMD:form`'s storage shape (SPEC.md section 2.3):
+   * the typed text for a field, `"yes"`/`"no"` for a check, the chosen
+   * option's `value` for a choice group.
+   */
+  readonly onFieldChange?: (name: string, value: string) => void;
 }
 
 /**
@@ -67,5 +74,30 @@ export function renderPmdShadowPreview(
   // vitest environment had no DOMParser global at all until this same pass.
   const parsed = new DOMParser().parseFromString(html, "text/html");
   shadow.replaceChildren(...Array.from(parsed.head.childNodes), ...Array.from(parsed.body.childNodes));
+
+  // Wire up the real `<input>`/checkbox/radio elements `buildShadowPreviewContent`
+  // renders for `:field`/`:check`/`:choice` (real gap this closes: those
+  // inputs reflected the current %PMD:form answers and were visually
+  // editable, but nothing captured a change back into the document, so
+  // anything typed was lost the moment the file was closed and reopened).
+  if (options.onFieldChange) {
+    const onFieldChange = options.onFieldChange;
+    shadow.querySelectorAll<HTMLInputElement>('.pmd-field').forEach((el) => {
+      const name = el.dataset.fieldName;
+      if (!name) return;
+      if (el.type === 'text') {
+        el.addEventListener('input', () => onFieldChange(name, el.value));
+      } else if (el.type === 'checkbox') {
+        el.addEventListener('change', () => onFieldChange(name, el.checked ? 'yes' : 'no'));
+      } else if (el.type === 'radio') {
+        el.addEventListener('change', () => {
+          if (el.checked && el.dataset.fieldValue) {
+            onFieldChange(name, el.dataset.fieldValue);
+          }
+        });
+      }
+    });
+  }
+
   return shadow;
 }

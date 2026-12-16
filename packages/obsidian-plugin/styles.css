@@ -89,12 +89,19 @@
   flex: 1 1 auto;
   min-height: 240px;
   width: 100%;
-  resize: none;
-  font-family: var(--font-monospace);
-  font-size: 0.92rem;
-  line-height: 1.5;
-  padding: 0.75rem;
   box-sizing: border-box;
+  overflow: hidden;
+}
+
+.pmd-body-label {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.pmd-body-edit-error {
+  color: var(--text-error);
+  font-size: 0.82rem;
+  min-height: 1.2em;
 }
 
 .pmd-preview-host {
@@ -105,15 +112,18 @@
   background-color: #ffffff;
 }
 
-.pmd-raw-pre {
+.pmd-raw-pane {
   flex: 1 1 auto;
-  overflow: auto;
-  margin: 0;
-  padding: 0.75rem;
-  font-family: var(--font-monospace);
-  font-size: 0.85rem;
-  white-space: pre-wrap;
-  word-break: break-word;
-  background-color: var(--background-secondary);
-  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-height: 0;
+}
+
+.pmd-raw-textarea {
+  flex: 1 1 auto;
+  min-height: 240px;
+  width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
 }
