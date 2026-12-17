@@ -199,8 +199,7 @@ function buildModel(table: ParsedTable): FormulaTableModel {
       const col = colIdx === undefined ? undefined : table.columns[colIdx];
       if (!col || col.type !== 'number') return null;
       const text = table.rows[rowIndex]?.cells[colIdx!] ?? '';
-      const exact = parseNumberCellExact(text, col.decimals);
-      return exact as Rational | null;
+      return parseNumberCellExact(text, col.decimals);
     },
   };
 }

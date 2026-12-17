@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   release-plugin:
@@ -29,13 +31,21 @@ jobs:
       - name: Verify gates and build release artifacts
         run: npm run verify:gates
 
-      - name: Create GitHub Release with Obsidian artifacts and SHA-256 checksums
+      # Obsidian's own plugin-review pipeline flagged this: main.js and
+      # styles.css had no cryptographic proof they were actually built
+      # from this repository's source. Attest them before attaching to
+      # the release.
+      - name: Attest build provenance for main.js and styles.css
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            packages/obsidian-plugin/main.js
+            packages/obsidian-plugin/styles.css
+
+      - name: Create GitHub Release with Obsidian plugin artifacts
         uses: softprops/action-gh-release@v2
         with:
           files: |
             packages/obsidian-plugin/main.js
-            packages/obsidian-plugin/main.js.sha256
             packages/obsidian-plugin/manifest.json
-            packages/obsidian-plugin/manifest.json.sha256
             packages/obsidian-plugin/styles.css
-            packages/obsidian-plugin/styles.css.sha256
