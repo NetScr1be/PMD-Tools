@@ -3,7 +3,7 @@
   "name": "Portable Markdown",
   "version": "0.1.7",
   "minAppVersion": "1.5.0",
-  "description": "Author, preview, and round-trip Portable Markdown (.pmd) containers across desktop and mobile with lossless section preservation.",
+  "description": "A plain-text alternative to PDF for documents that need fixed layout, forms, and review comments -- authored, previewed, and losslessly round-tripped across desktop and mobile.",
   "author": "NetScr1be",
   "authorUrl": "https://github.com/NetScr1be",
   "fundingUrl": "https://www.paypal.com/ncp/payment/ZLUYUDXZ967FU",

@@ -7,7 +7,7 @@
  * table, as in the spec's own worked example, doesn't need them).
  */
 
-import { formatFixed, type Rational } from '../formula/rational.js';
+import { formatFixed } from '../formula/rational.js';
 import { evaluateFormula, type FormulaTableModel } from '../formula/evaluate.js';
 import { parseFormula } from '../formula/grammar.js';
 import { isValidDateCell, isValidNumberCell, parseNumberCellExact } from './cells.js';

@@ -16,6 +16,7 @@ import { Menu, Plugin, TAbstractFile, TFolder, normalizePath } from 'obsidian';
 // The shipped main.js is unaffected either way -- esbuild already bundles
 // @pmd-tools/core's source into it (it's not in the `external` list).
 import { createLogger } from '../../core/src/index.js';
+import { PmdSettingTab } from './PmdSettingTab.js';
 import { PMD_VIEW_TYPE, PmdView } from './views/PmdView.js';
 
 function buildInitialPmdContent(title: string): string {
@@ -51,6 +52,7 @@ export default class PortableMarkdownPlugin extends Plugin {
   public override async onload(): Promise<void> {
     this.registerView(PMD_VIEW_TYPE, (leaf) => new PmdView(leaf, this.manifest.version));
     this.registerExtensions(['pmd'], PMD_VIEW_TYPE);
+    this.addSettingTab(new PmdSettingTab(this.app, this));
 
     this.addCommand({
       id: 'create-new-pmd-note',

@@ -10,3 +10,9 @@ packages/obsidian-plugin/*.sha256
 *.tsbuildinfo
 .DS_Store
 logs/
+
+# Real local Obsidian vault state (docs/Outreach is a working vault, not
+# just a docs folder) -- never git-tracked, and never to be deleted as
+# "cruft" either: it's real workspace/plugin config, just not something
+# that belongs in this repo's history.
+docs/Outreach/.obsidian/
