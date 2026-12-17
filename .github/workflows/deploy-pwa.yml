@@ -9,6 +9,7 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  actions: read
 
 concurrency:
   group: pages
@@ -39,9 +40,33 @@ jobs:
         run: npm run verify:gates
 
       - name: Upload GitHub Pages artifact
+        id: upload
         uses: actions/upload-pages-artifact@v3
         with:
           path: packages/pwa-editor/dist
+
+      # Real failure mode (#6): deploy-pages@v4 has failed with "No
+      # artifacts named 'github-pages' were found" immediately after
+      # upload-pages-artifact@v3 reported success -- a backend
+      # visibility lag between artifact upload and artifact lookup, not
+      # an actual upload failure. Poll the Artifacts API for this exact
+      # artifact ID until it's visible before handing off to deploy-pages,
+      # instead of racing it.
+      - name: Wait for artifact to be visible via the Artifacts API
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+        run: |
+          for attempt in $(seq 1 10); do
+            if gh api "repos/${{ github.repository }}/actions/artifacts/${ARTIFACT_ID}" --silent 2>/dev/null; then
+              echo "Artifact ${ARTIFACT_ID} visible after ${attempt} attempt(s)."
+              exit 0
+            fi
+            echo "Attempt ${attempt}/10: artifact ${ARTIFACT_ID} not visible yet, retrying in 3s..."
+            sleep 3
+          done
+          echo "Artifact ${ARTIFACT_ID} never became visible after 10 attempts -- failing before deploy-pages races the same lookup." >&2
+          exit 1
 
       - name: Deploy to GitHub Pages
         id: deployment
