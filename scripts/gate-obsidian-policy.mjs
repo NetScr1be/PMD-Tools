@@ -35,6 +35,16 @@ if (fs.existsSync(rootManifestPath)) {
         `Obsidian's plugin directory reads the root file; bump both together.`,
     );
   }
+  // Same class of bug as the version one above, found 2026-12-17: the
+  // description was reworded in the root manifest only, leaving the
+  // package one (what actually ships and what a user's own Obsidian
+  // install shows) stale and inconsistent with the public listing.
+  if (rootManifest.description !== manifest.description) {
+    errors.push(
+      `Root manifest.json description does not match ` +
+        `packages/obsidian-plugin/manifest.json description -- both must be edited together.`,
+    );
+  }
 } else {
   errors.push('Root manifest.json is missing -- required for the Obsidian plugin directory listing.');
 }
