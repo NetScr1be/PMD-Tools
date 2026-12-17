@@ -3,7 +3,19 @@ name: Release Obsidian Plugin
 on:
   push:
     tags:
-      - 'v*'
+      # Obsidian's own documented release convention: the tag IS the
+      # version string, exactly matching manifest.json's "version" field
+      # (no "v" prefix) -- confirmed against
+      # obsidian-developer-docs/Plugins/Releasing/Release your plugin
+      # with GitHub Actions.md. Every real release tag in this repo so
+      # far (0.1.0, 0.1.2, 0.1.3, 0.1.5, 0.1.6) already follows this.
+      # Real bug, just found: this workflow previously triggered on
+      # 'v*' instead, which never matched any of those -- confirmed via
+      # `gh run list`, it has only ever fired once, on an accidental
+      # "v0.1.0-alpha" tag 2 days ago. Every real release since has been
+      # created some other way, bypassing this workflow (and the
+      # attestation/checksum fixes added here) entirely.
+      - '*'
 
 permissions:
   contents: write
