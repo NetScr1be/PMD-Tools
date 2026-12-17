@@ -2,9 +2,7 @@
  * @module @pmd-tools/core/table/parse
  *
  * Real `table`/`column` directive parsing and validity checking per
- * `SPEC.md` §3.5/§4 -- no joined cells (`<`/`^`) or `header-columns` yet
- * (tracked separately; the common case of an ordinary typed/formula
- * table, as in the spec's own worked example, doesn't need them).
+ * `SPEC.md` §3.5/§4, including joined cells (`<`/`^`) and `header-columns`.
  */
 
 import { formatFixed } from '../formula/rational.js';
@@ -24,7 +22,7 @@ export interface TableError {
 }
 
 export interface ColumnSpec {
-  readonly name: string;
+  readonly name: string | null;
   readonly type: 'text' | 'number' | 'date';
   readonly decimals: number;
   readonly unit: string | null;
@@ -37,11 +35,121 @@ export interface TableDataRow {
   readonly formula: string | null;
 }
 
+/** Where a joined place's real content actually lives, within the same block (header rows, or body rows) as the place itself. */
+export interface JoinOwner {
+  readonly ownerRow: number;
+  readonly ownerCol: number;
+}
+
 export interface ParsedTable {
   readonly columns: ColumnSpec[];
-  readonly headerRow: readonly string[] | null;
+  /** Every row before the delimiter row, in file order. Empty if the table has none. */
+  readonly headerRows: readonly (readonly string[])[];
+  /** How many columns, counted from the first, hold the headers of their rows (SPEC.md §3.5, `header-columns`, default 0). */
+  readonly headerColumns: number;
   readonly rows: TableDataRow[];
   readonly caption: string | null;
+  /** Keyed `"row:col"` (0-based, within `headerRows`). A place present here is not itself a cell; `headerRows[row][col]` still holds its raw `<`/`^` text. */
+  readonly headerJoins: ReadonlyMap<string, JoinOwner>;
+  /** Keyed `"row:col"` (0-based, within `rows`). */
+  readonly bodyJoins: ReadonlyMap<string, JoinOwner>;
+}
+
+/**
+ * Resolves `<` (joins the cell before it in its row) and `^` (joins the
+ * cell above it in its column) continuation markers across one block of
+ * rows -- header rows and body rows are always resolved as two separate
+ * blocks (SPEC.md §3.5, "Header rows": "no cell is partly in the header
+ * rows and partly below them").
+ *
+ * Two passes: the first resolves every `<`/`^` to its immediate owner,
+ * following chains (`^` then `<`, or `^` then `^`) since a block is
+ * walked top-to-bottom, left-to-right and an earlier place's owner is
+ * already known by the time a later place looks it up. The second checks
+ * that every owner's claimed places actually form a solid rectangle --
+ * chain-following alone would happily accept an L-shape.
+ */
+function resolveJoins(grid: readonly (readonly string[])[], errors: TableError[]): Map<string, JoinOwner> {
+  const joins = new Map<string, JoinOwner>();
+
+  for (let r = 0; r < grid.length; r += 1) {
+    const row = grid[r] ?? [];
+    for (let c = 0; c < row.length; c += 1) {
+      const text = row[c] ?? '';
+      if (text !== '<' && text !== '^') continue;
+
+      if (text === '<') {
+        if (c === 0) {
+          errors.push({ code: 'bad-table', message: `Row ${r + 1}: "<" is never the first cell of a row.` });
+          continue;
+        }
+        joins.set(`${r}:${c}`, joins.get(`${r}:${c - 1}`) ?? { ownerRow: r, ownerCol: c - 1 });
+      } else {
+        if (r === 0) {
+          errors.push({ code: 'bad-table', message: `Row ${r + 1}, column ${c + 1}: "^" is not valid in the first row.` });
+          continue;
+        }
+        joins.set(`${r}:${c}`, joins.get(`${r - 1}:${c}`) ?? { ownerRow: r - 1, ownerCol: c });
+      }
+    }
+  }
+
+  // Rectangle check: every owner's actual claimed places, found by scanning
+  // `joins` for entries pointing at it, must exactly fill a rectangle with
+  // the owner in its first row and first column.
+  const claimedBy = new Map<string, { minRow: number; maxRow: number; minCol: number; maxCol: number; places: Set<string> }>();
+  for (const [key, owner] of joins) {
+    const ownerKey = `${owner.ownerRow}:${owner.ownerCol}`;
+    const [r, c] = key.split(':').map(Number) as [number, number];
+    const existing = claimedBy.get(ownerKey);
+    if (existing) {
+      existing.minRow = Math.min(existing.minRow, r);
+      existing.maxRow = Math.max(existing.maxRow, r);
+      existing.minCol = Math.min(existing.minCol, c);
+      existing.maxCol = Math.max(existing.maxCol, c);
+      existing.places.add(key);
+    } else {
+      claimedBy.set(ownerKey, { minRow: r, maxRow: r, minCol: c, maxCol: c, places: new Set([key]) });
+    }
+  }
+  for (const [ownerKey, extent] of claimedBy) {
+    const [ownerRow, ownerCol] = ownerKey.split(':').map(Number) as [number, number];
+    const minRow = Math.min(extent.minRow, ownerRow);
+    const minCol = Math.min(extent.minCol, ownerCol);
+    if (minRow !== ownerRow || minCol !== ownerCol) {
+      errors.push({ code: 'bad-table', message: `Row ${ownerRow + 1}, column ${ownerCol + 1}: its joined places do not make a rectangle with it in the first row and first column.` });
+      continue;
+    }
+    for (let r = ownerRow; r <= extent.maxRow; r += 1) {
+      for (let c = ownerCol; c <= extent.maxCol; c += 1) {
+        const key = `${r}:${c}`;
+        if (key === ownerKey) continue;
+        if (!extent.places.has(key)) {
+          errors.push({ code: 'bad-table', message: `Row ${ownerRow + 1}, column ${ownerCol + 1}: its joined places do not make a solid rectangle.` });
+        }
+      }
+    }
+  }
+
+  return joins;
+}
+
+/** 1 + however many further places (to the right, in the same row) resolve via `joins` to this exact owner. */
+export function colSpanOf(joins: ReadonlyMap<string, JoinOwner>, row: number, col: number): number {
+  let span = 1;
+  while (joins.get(`${row}:${col + span}`)?.ownerRow === row && joins.get(`${row}:${col + span}`)?.ownerCol === col) {
+    span += 1;
+  }
+  return span;
+}
+
+/** 1 + however many further places (below, in the same column) resolve via `joins` to this exact owner. */
+export function rowSpanOf(joins: ReadonlyMap<string, JoinOwner>, row: number, col: number): number {
+  let span = 1;
+  while (joins.get(`${row + span}:${col}`)?.ownerRow === row && joins.get(`${row + span}:${col}`)?.ownerCol === col) {
+    span += 1;
+  }
+  return span;
 }
 
 /**
@@ -51,7 +159,10 @@ export interface ParsedTable {
  * if there isn't exactly one table, matching SPEC.md §3.5's ordering
  * rule: columns, then table, then caption.
  */
-export function parseTableDirective(innerLines: readonly string[]): { ok: true; value: ParsedTable } | { ok: false; errors: TableError[] } {
+export function parseTableDirective(
+  innerLines: readonly string[],
+  directiveAttrs: Readonly<Record<string, string>> = {},
+): { ok: true; value: ParsedTable } | { ok: false; errors: TableError[] } {
   const errors: TableError[] = [];
   const columns: ColumnSpec[] = [];
   const seenColumnNames = new Set<string>();
@@ -69,13 +180,19 @@ export function parseTableDirective(innerLines: readonly string[]): { ok: true; 
     const colMatch = /^::\s+column(?:\s+\{([^}]*)\})?\s*$/.exec(trimmed);
     if (!colMatch) break;
     const attrs = parseAttributes(colMatch[1] ?? '');
-    const name = attrs.attrs['name'];
-    if (!name || !COLUMN_NAME_RE.test(name)) {
-      errors.push({ code: 'bad-column', message: `Column has no valid "name" (must match [a-z][a-z0-9_]*): "${trimmed}".` });
-    } else if (seenColumnNames.has(name)) {
-      errors.push({ code: 'bad-column', message: `Duplicate column name "${name}".` });
-    } else {
-      seenColumnNames.add(name);
+    // SPEC.md §3.5: "all optional" -- a column need not have a name at
+    // all, it simply can't then be named by a formula.
+    const rawName = attrs.attrs['name'];
+    let name: string | null = null;
+    if (rawName !== undefined) {
+      if (!COLUMN_NAME_RE.test(rawName)) {
+        errors.push({ code: 'bad-column', message: `Column "name" (must match [a-z][a-z0-9_]*): "${rawName}".` });
+      } else if (seenColumnNames.has(rawName)) {
+        errors.push({ code: 'bad-column', message: `Duplicate column name "${rawName}".` });
+      } else {
+        seenColumnNames.add(rawName);
+        name = rawName;
+      }
     }
     const typeRaw = attrs.attrs['type'] ?? 'text';
     let type: ColumnSpec['type'] = 'text';
@@ -102,11 +219,11 @@ export function parseTableDirective(innerLines: readonly string[]): { ok: true; 
     if (formula !== null && type !== 'number') {
       errors.push({ code: 'bad-column', message: `Column "${name ?? '?'}" sets "is" but is not a number column.` });
     }
-    columns.push({ name: name ?? `__invalid_${columns.length}`, type, decimals, unit, formula });
+    columns.push({ name, type, decimals, unit, formula });
     i += 1;
   }
 
-  // 2. Exactly one pipe table: header row, delimiter row, body rows.
+  // 2. Exactly one pipe table: header rows, delimiter row, body rows.
   const remainingLines = lines.slice(i);
   const tableLineIdx: number[] = [];
   for (let j = 0; j < remainingLines.length; j += 1) {
@@ -121,7 +238,10 @@ export function parseTableDirective(innerLines: readonly string[]): { ok: true; 
     return { ok: false, errors: [...errors, { code: 'bad-table', message: 'Table is missing its header delimiter row.' }] };
   }
 
-  const headerRow = splitTableRow(remainingLines[firstTableLine]!).cells;
+  const headerLineIdx = tableLineIdx.filter((j) => j < delimiterIdx);
+  const headerRows = headerLineIdx.map((j) => splitTableRow(remainingLines[j]!).cells);
+  const headerJoins = resolveJoins(headerRows, errors);
+
   const bodyRowLines = tableLineIdx.filter((j) => j > delimiterIdx);
   const rows: TableDataRow[] = bodyRowLines.map((j) => {
     const { cells, rowAttrs } = splitTableRow(remainingLines[j]!);
@@ -129,6 +249,25 @@ export function parseTableDirective(innerLines: readonly string[]): { ok: true; 
     const formula = rowAttrs.attrs['is'] ?? null;
     return { cells, name, formula };
   });
+  const bodyJoins = resolveJoins(
+    rows.map((r) => r.cells),
+    errors,
+  );
+
+  // `header-columns`: the directive's own attribute, not a column's. Bounded
+  // by the table's actual physical width, not `columns.length` -- a table
+  // may have no `:: column` lines at all and still have real columns.
+  const physicalColumnCount = headerRows[0]?.length ?? rows[0]?.cells.length ?? 0;
+  const headerColumnsRaw = directiveAttrs['header-columns'];
+  let headerColumns = 0;
+  if (headerColumnsRaw !== undefined) {
+    const n = Number(headerColumnsRaw);
+    if (!Number.isInteger(n) || n < 0 || n > physicalColumnCount) {
+      errors.push({ code: 'bad-table', message: `"header-columns" must be a whole number from 0 to the number of columns (${physicalColumnCount}): "${headerColumnsRaw}".` });
+    } else {
+      headerColumns = n;
+    }
+  }
 
   // Caption: one paragraph, before the table or after it (outside the table-line range).
   const captionLines = remainingLines
@@ -157,15 +296,17 @@ export function parseTableDirective(innerLines: readonly string[]): { ok: true; 
     }
   }
 
-  // 4. Typed-cell literal validation.
+  // 4. Typed-cell literal validation -- skipped for a joined place, which
+  // holds no text/number/date of its own (SPEC.md §3.5, "Types and formulas").
   if (columns.length > 0) {
     rows.forEach((row, rowIdx) => {
       columns.forEach((col, colIdx) => {
+        if (bodyJoins.has(`${rowIdx}:${colIdx}`)) return;
         const cell = row.cells[colIdx] ?? '';
         const valid =
           col.type === 'number' ? isValidNumberCell(cell, col.decimals) : col.type === 'date' ? isValidDateCell(cell) : true;
         if (!valid) {
-          errors.push({ code: 'bad-cell', message: `Row ${rowIdx + 1}, column "${col.name}": "${cell}" is not a valid ${col.type} cell.` });
+          errors.push({ code: 'bad-cell', message: `Row ${rowIdx + 1}, column "${col.name ?? colIdx + 1}": "${cell}" is not a valid ${col.type} cell.` });
         }
       });
     });
@@ -174,12 +315,12 @@ export function parseTableDirective(innerLines: readonly string[]): { ok: true; 
   if (errors.length > 0) {
     return { ok: false, errors };
   }
-  return { ok: true, value: { columns, headerRow, rows, caption } };
+  return { ok: true, value: { columns, headerRows, headerColumns, rows, caption, headerJoins, bodyJoins } };
 }
 
 /** Builds a FormulaTableModel backed by a ParsedTable's exact cell values. */
 function buildModel(table: ParsedTable): FormulaTableModel {
-  const colIndexByName = new Map(table.columns.map((c, idx) => [c.name, idx] as const));
+  const colIndexByName = new Map(table.columns.map((c, idx) => [c.name, idx] as const).filter(([name]) => name !== null));
   const rowIndexByName = new Map<string, number>();
   table.rows.forEach((r, idx) => {
     if (r.name) rowIndexByName.set(r.name, idx);
@@ -198,6 +339,10 @@ function buildModel(table: ParsedTable): FormulaTableModel {
       const colIdx = colIndexByName.get(columnName);
       const col = colIdx === undefined ? undefined : table.columns[colIdx];
       if (!col || col.type !== 'number') return null;
+      // A joined place holds no number of its own -- a formula reads it as
+      // empty, never through to its owner (SPEC.md §3.5, "Types and
+      // formulas"), so this deliberately does NOT resolve table.bodyJoins.
+      if (table.bodyJoins.has(`${rowIndex}:${colIdx}`)) return null;
       const text = table.rows[rowIndex]?.cells[colIdx!] ?? '';
       return parseNumberCellExact(text, col.decimals);
     },
@@ -217,6 +362,8 @@ export function checkTableFormulas(table: ParsedTable): TableError[] {
   table.rows.forEach((row, rowIdx) => {
     table.columns.forEach((col, colIdx) => {
       if (col.type !== 'number') return;
+      if (col.name === null) return; // a column's own formula needs the column to be nameable; an unnamed column simply has none.
+      if (table.bodyJoins.has(`${rowIdx}:${colIdx}`)) return; // a joined place is never checked against a formula.
       const cellText = row.cells[colIdx] ?? '';
       const rowHasOwnFormula = row.formula !== null;
       const formulaSource = rowHasOwnFormula ? row.formula : col.formula;
@@ -259,4 +406,54 @@ export function checkTableFormulas(table: ParsedTable): TableError[] {
   });
 
   return errors;
+}
+
+/**
+ * Which header cells, read in order, are the headers of a given body cell
+ * -- the WCAG 1.3.1 "Info and Relationships" rule proposed against this
+ * project's upstream spec (`portable-markdown/spec#11`), implemented here
+ * to verify it against a real table rather than only reading source.
+ *
+ * - **Column headers:** a header-row cell is a header of every cell below
+ *   it that shares a column with it, including header cells in lower
+ *   header rows.
+ * - **Row headers:** a header-column cell, below the delimiter row, is a
+ *   header of every cell of the rows it takes that is in a later column.
+ * - **Order:** column headers from the first header row down, then row
+ *   headers from the first header column on.
+ * - **The corner:** a cell in both a header row and a header column is a
+ *   column header only.
+ */
+export function headersOfCell(table: ParsedTable, bodyRow: number, bodyCol: number): readonly string[] {
+  const owner = table.bodyJoins.get(`${bodyRow}:${bodyCol}`) ?? { ownerRow: bodyRow, ownerCol: bodyCol };
+  const headers: string[] = [];
+
+  // Column headers: every column this cell's own span actually occupies
+  // (SPEC.md §3.5's "no figures" spans two columns -- both Net and VAT are
+  // its headers), walking every header row and resolving each column's own
+  // join (a header cell can itself be joined, e.g. "Region" spans two rows).
+  const colSpan = colSpanOf(table.bodyJoins, owner.ownerRow, owner.ownerCol);
+  for (let col = owner.ownerCol; col < owner.ownerCol + colSpan; col += 1) {
+    for (let hr = 0; hr < table.headerRows.length; hr += 1) {
+      const headerOwner = table.headerJoins.get(`${hr}:${col}`) ?? { ownerRow: hr, ownerCol: col };
+      const text = table.headerRows[headerOwner.ownerRow]?.[headerOwner.ownerCol];
+      if (text !== undefined && !headers.includes(text)) headers.push(text);
+    }
+  }
+
+  // The corner ("Region" in the example: a cell in both a header row and a
+  // header column) governs that cell's OWN scope when rendering a header
+  // cell -- not relevant here, since `bodyRow`/`bodyCol` always address a
+  // data cell below the delimiter row, never a header cell itself.
+
+  // Row headers: every header-column cell in this row that is in an
+  // earlier column than this cell.
+  for (let hc = 0; hc < table.headerColumns; hc += 1) {
+    if (hc >= owner.ownerCol) break;
+    const rowOwner = table.bodyJoins.get(`${owner.ownerRow}:${hc}`) ?? { ownerRow: owner.ownerRow, ownerCol: hc };
+    const text = table.rows[rowOwner.ownerRow]?.cells[rowOwner.ownerCol];
+    if (text !== undefined && text !== '' && !headers.includes(text)) headers.push(text);
+  }
+
+  return headers;
 }

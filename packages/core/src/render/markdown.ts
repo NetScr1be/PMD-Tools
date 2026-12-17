@@ -7,7 +7,7 @@
 
 import { resolveAssets, type ResolvedAsset } from '../assets/resolver.js';
 import type { PmdDocument, PmdWarningCode } from '../ast/types.js';
-import { checkTableFormulas, parseTableDirective, type ParsedTable, type TableError } from '../table/parse.js';
+import { checkTableFormulas, colSpanOf, parseTableDirective, rowSpanOf, type ParsedTable, type TableError } from '../table/parse.js';
 
 export interface ParsedAttributes {
   readonly id?: string;
@@ -370,13 +370,20 @@ export function renderPmdBodyToHtml(
  * directive path -- so typed columns and formulas are actually checked,
  * not just displayed as plain Markdown table text.
  */
+/** 1 + however many further places (to the right, in the same row) resolve via `joins` to this exact owner. */
+function spanAttrs(colSpan: number, rowSpan: number): string {
+  const c = colSpan > 1 ? ` colspan="${colSpan}"` : '';
+  const r = rowSpan > 1 ? ` rowspan="${rowSpan}"` : '';
+  return c + r;
+}
+
 function renderTableDirective(
   innerLines: readonly string[],
   directiveAttrs: ParsedAttributes,
   assets: ReadonlyMap<string, ResolvedAsset>,
   formAnswers: ReadonlyMap<string, string>,
 ): string {
-  const parsed = parseTableDirective(innerLines);
+  const parsed = parseTableDirective(innerLines, directiveAttrs.attrs);
   const attrHtml = formatHtmlAttrs(directiveAttrs);
 
   if (!parsed.ok) {
@@ -393,20 +400,37 @@ function renderTableDirective(
     if (match) wrongValueByCell.set(`${match[1]}:${match[2]}`, e.message);
   }
 
-  const headerHtml = table.headerRow
-    ? `<thead><tr>${table.headerRow.map((h) => `<th>${renderInlines(h, assets, formAnswers)}</th>`).join('')}</tr></thead>`
-    : '';
+  const headerHtml =
+    table.headerRows.length > 0
+      ? `<thead>${table.headerRows
+          .map((headerRow, hr) =>
+            `<tr>${headerRow
+              .map((text, hc) => {
+                if (table.headerJoins.has(`${hr}:${hc}`)) return '';
+                const colSpan = colSpanOf(table.headerJoins, hr, hc);
+                const rowSpan = rowSpanOf(table.headerJoins, hr, hc);
+                return `<th${spanAttrs(colSpan, rowSpan)}>${renderInlines(text, assets, formAnswers)}</th>`;
+              })
+              .join('')}</tr>`,
+          )
+          .join('')}</thead>`
+      : '';
 
   const colNames = table.columns.map((c) => c.name);
   const bodyHtml = table.rows
     .map((row, rowIdx) => {
       const cellsHtml = row.cells
         .map((cellText, colIdx) => {
+          if (table.bodyJoins.has(`${rowIdx}:${colIdx}`)) return '';
+          const colSpan = colSpanOf(table.bodyJoins, rowIdx, colIdx);
+          const rowSpan = rowSpanOf(table.bodyJoins, rowIdx, colIdx);
           const colName = colNames[colIdx];
           const flaggedKey = colName ? `${rowIdx + 1}:${colName}` : null;
           const flagged = flaggedKey ? wrongValueByCell.get(flaggedKey) : undefined;
           const flagAttr = flagged ? ` data-pmd-wrong-value="true" title="${escapeHtml(flagged)}"` : '';
-          return `<td${flagAttr}>${renderInlines(cellText, assets, formAnswers)}</td>`;
+          const isRowHeader = colIdx < table.headerColumns;
+          const tag = isRowHeader ? 'th' : 'td';
+          return `<${tag}${spanAttrs(colSpan, rowSpan)}${flagAttr}>${renderInlines(cellText, assets, formAnswers)}</${tag}>`;
         })
         .join('');
       return `<tr>${cellsHtml}</tr>`;

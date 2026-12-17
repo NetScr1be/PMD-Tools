@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { checkTableFormulas, parseTableDirective } from '../src/table/parse.js';
+import { checkTableFormulas, headersOfCell, parseTableDirective } from '../src/table/parse.js';
+
+/** SPEC.md §3.5's own "Joined cells" worked example. */
+const JOINED_CELLS_LINES = [
+  '| Region | 2025 | <   | 2026 | <   |',
+  '| ^      | Net  | VAT | Net  | VAT |',
+  '|:--|--:|--:|--:|--:|',
+  '| North  | 120  | 26  | 140  | 31  |',
+  '| South  | 80   | 18  | no figures | < |',
+];
 
 /** The exact worked example from SPEC.md §3.5, as the directive's inner lines (after `::: table` and before closing `:::`). */
 const INVOICE_LINES = [
@@ -79,5 +88,117 @@ describe('PMD 0.1 table/column directive parsing & formula checking (SPEC.md §3
     expect(parsed.ok).toBe(false);
     if (parsed.ok) return;
     expect(parsed.errors.some((e) => e.code === 'bad-table')).toBe(true);
+  });
+
+  it('a column with no "name" is valid -- SPEC.md §3.5 says all column attributes are optional', () => {
+    const lines = [':: column', ':: column {type=number}', '| A | B |', '|--|--:|', '| x | 1 |'];
+    const parsed = parseTableDirective(lines);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.value.columns.map((c) => c.name)).toEqual([null, null]);
+    expect(checkTableFormulas(parsed.value)).toEqual([]);
+  });
+});
+
+describe('Joined cells (SPEC.md §3.5)', () => {
+  it('parses the spec\'s own worked example with zero errors', () => {
+    const parsed = parseTableDirective(JOINED_CELLS_LINES, { 'header-columns': '1' });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) {
+      console.log(parsed.errors);
+      return;
+    }
+    expect(parsed.value.headerRows).toEqual([
+      ['Region', '2025', '<', '2026', '<'],
+      ['^', 'Net', 'VAT', 'Net', 'VAT'],
+    ]);
+    expect(parsed.value.headerColumns).toBe(1);
+    // "Region" (0,0) is 1 col wide, 2 rows tall; "2025"/"2026" (0,1)/(0,3)
+    // are each 2 cols wide, 1 row tall.
+    expect(parsed.value.headerJoins.get('1:0')).toEqual({ ownerRow: 0, ownerCol: 0 });
+    expect(parsed.value.headerJoins.get('0:2')).toEqual({ ownerRow: 0, ownerCol: 1 });
+    expect(parsed.value.headerJoins.get('0:4')).toEqual({ ownerRow: 0, ownerCol: 3 });
+    // "no figures" (row 1, col 3) is 2 cols wide.
+    expect(parsed.value.bodyJoins.get('1:4')).toEqual({ ownerRow: 1, ownerCol: 3 });
+  });
+
+  it('rejects "<" as the first cell of a row (bad-table)', () => {
+    const lines = ['| < | b |', '|--|--|', '| x | y |'];
+    const parsed = parseTableDirective(lines);
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.errors.some((e) => e.code === 'bad-table' && e.message.includes('first cell'))).toBe(true);
+  });
+
+  it('rejects "^" in the first row of its block (bad-table)', () => {
+    const lines = ['| ^ | b |', '|--|--|', '| x | y |'];
+    const parsed = parseTableDirective(lines);
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.errors.some((e) => e.code === 'bad-table' && e.message.includes('first row'))).toBe(true);
+  });
+
+  it('rejects places that do not make a solid rectangle (bad-table)', () => {
+    // (0,0)+(0,1) claims a 2-wide cell, but (1,1) also points at (0,0)
+    // without (1,0) -- an L-shape, not a rectangle.
+    const lines = ['| a | < |', '| x | ^ |', '|--|--|', '| 1 | 2 |'];
+    const parsed = parseTableDirective(lines);
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.errors.some((e) => e.code === 'bad-table' && e.message.includes('rectangle'))).toBe(true);
+  });
+
+  it('a joined place is excluded from typed-cell validation, and a formula reading it has no value', () => {
+    const lines = [
+      ':: column {name=label}',
+      ':: column {name=qty type=number}',
+      ':: column {name=net type=number is="qty"}',
+      '| Label | Qty | Net |',
+      '|--|--:|--:|',
+      '| a | 5 | 5 |',
+      '| b | < |   |',
+    ];
+    const parsed = parseTableDirective(lines);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    // Row 2's Qty place ("<", joining "b") is never checked as a number
+    // cell -- it would be "not a valid number cell" if it were. The Net
+    // column's formula ("qty") reads it as empty (SPEC.md §3.5: "a place
+    // that joins a cell holds no text, no number and no date. A formula
+    // reads it as an empty cell"), so Net's own cell must also be empty,
+    // which it is.
+    expect(checkTableFormulas(parsed.value)).toEqual([]);
+  });
+});
+
+describe('headersOfCell: portable-markdown/spec#11\'s proposed WCAG 1.3.1 rule, verified against a real implementation', () => {
+  const table = (() => {
+    const parsed = parseTableDirective(JOINED_CELLS_LINES, { 'header-columns': '1' });
+    if (!parsed.ok) throw new Error('fixture itself is invalid');
+    return parsed.value;
+  })();
+
+  it('"31" (North, 2026, VAT): the issue\'s own proposed Order rule puts column headers before the row header', () => {
+    // The issue's introductory example says a screen reader "should say
+    // North, 2026, VAT" -- row header first. But its own formal "Order"
+    // rule ("column headers from the first header row down, then row
+    // headers from the first column on") puts column headers FIRST.
+    // Verified by actually building the rule, not just reading it: this
+    // is a real inconsistency between the issue's example and its own
+    // proposal, not something that would show up from source-reading
+    // alone (the issue author's own words: "I did not run it").
+    expect(headersOfCell(table, 0, 4)).toEqual(['2026', 'VAT', 'North']);
+  });
+
+  it('"no figures" spans two columns -- both Net and VAT are its headers, answering the issue\'s own open question', () => {
+    expect(headersOfCell(table, 1, 3)).toEqual(['2026', 'Net', 'VAT', 'South']);
+  });
+
+  it('"North" (the row header itself) has only its column header, "Region"', () => {
+    expect(headersOfCell(table, 0, 0)).toEqual(['Region']);
+  });
+
+  it('an ordinary cell has its column header and its row header', () => {
+    expect(headersOfCell(table, 0, 1)).toEqual(['2025', 'Net', 'North']);
   });
 });
