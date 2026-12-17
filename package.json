@@ -21,13 +21,13 @@
   "devDependencies": {
     "@playwright/test": "^1.50.0",
     "@types/node": "^22.10.0",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.27.0",
     "eslint": "^10.17.0",
     "eslint-plugin-obsidianmd": "^0.6.0",
     "jsdom": "^29.1.1",
     "obsidian": "^1.7.2",
     "typescript": "^5.7.3",
     "typescript-eslint": "^8.76.0",
-    "vitest": "^3.0.5"
+    "vitest": "^5.1.2"
   }
 }
