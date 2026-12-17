@@ -66,12 +66,12 @@ describe('invalid samples: table/formula errors (real file content, not inline d
     expect(errors.some((e) => e.code === 'wrong-value')).toBe(true);
   });
 
-  it('KNOWN GAP (#17): bad-table.pmd (mismatched plain-pipe-table cell count) currently renders silently, no error', () => {
+  it('#17 FIXED: bad-table.pmd (mismatched plain-pipe-table cell count) now renders a real bad-table error', () => {
     const html = renderPmdBodyToHtml(readBody('bad-table.pmd'), new Map());
-    // Real, current, verified behavior -- the missing cell is just dropped,
-    // no bad-table diagnostic. #17 tracks making this a real error instead.
-    expect(html).toContain('<table>');
-    expect(html).not.toContain('bad-table');
+    expect(html).not.toContain('<table>');
+    expect(html).toContain('data-pmd-invalid="true"');
+    expect(html).toContain('bad-table');
+    expect(html).toContain('Row has 1 cell(s), but the delimiter row has 2');
   });
 });
 

@@ -560,6 +560,29 @@ function renderBlockLines(
       if (delimRelIdx >= 1) {
         const headerRows = tableLines.slice(0, delimRelIdx);
         const bodyRows = tableLines.slice(delimRelIdx + 1);
+        const delimiterCellCount = splitTableRow(tableLines[delimRelIdx]!).cells.length;
+
+        // SPEC.md §3.1: "Every row has the same number of cells as the
+        // delimiter row." Previously unchecked here -- a mismatched row
+        // just rendered ragged with no indication anything was wrong
+        // (#17, found via the pmd-rs reference implementation's own
+        // invalid-sample set, which correctly rejects this case).
+        const mismatchedRow = [...headerRows, ...bodyRows].find(
+          (row) => splitTableRow(row).cells.length !== delimiterCellCount,
+        );
+
+        if (mismatchedRow !== undefined) {
+          const actual = splitTableRow(mismatchedRow).cells.length;
+          out.push(
+            `<div data-pmd-invalid="true"><ul class="pmd-table-errors">` +
+              `<li>${escapeHtml('bad-table')}: ${escapeHtml(
+                `Row has ${actual} cell(s), but the delimiter row has ${delimiterCellCount}. Every row must have the same number of cells as the delimiter row.`,
+              )}</li></ul></div>`,
+          );
+          i = scan;
+          continue;
+        }
+
         const thead = headerRows
           .map((row) => {
             const { cells } = splitTableRow(row);
