@@ -1,7 +1,7 @@
 {
   "id": "portable-markdown",
   "name": "Portable Markdown",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "minAppVersion": "1.5.0",
   "description": "A plain-text alternative to PDF for documents that need fixed layout, forms, and review comments -- authored, previewed, and losslessly round-tripped across desktop and mobile.",
   "author": "NetScr1be",
