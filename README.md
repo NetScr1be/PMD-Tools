@@ -1,6 +1,8 @@
 # Portable Markdown (PMD-Tools)
 
-Portable Markdown (`.pmd`) tools and the **Portable Markdown** Obsidian plugin for authoring, previewing, and inspecting `.pmd` documents with lossless section preservation.
+**Portable Markdown (`.pmd`)** is a plain-text alternative to PDF for documents that need fixed layout, forms, and review comments -- authored, previewed, and losslessly round-tripped across desktop and mobile. This repo holds the format tools and the **Portable Markdown** Obsidian plugin.
+
+> **Early-stage project.** Both the [Portable Markdown spec](https://github.com/portable-markdown/spec) and this plugin's code are under active, frequent development. Please update to the latest plugin version before filing an issue -- it may already be fixed.
 
 ## Obsidian Plugin Usage
 
