@@ -102,6 +102,15 @@ describe('Gate G-01 & G-06: Lossless Round-Trip & Unhandled Passthrough', () => 
     if (!metaTransition.ok) return;
     expect(metaTransition.value.warnings).toContain('STALE_LAYOUT_UNRECOMPUTED');
 
+    // SPEC.md §2.3 (upstream eb476e8): a file with a layout section is the
+    // exception to "filling in a form changes the form section and nothing
+    // else" -- the layout section repeats the answers as the pages show
+    // them, so it is stale too.
+    const formTransition = updateFormSection(metaTransition.value.document, { 'full-name': 'Grace Hopper', terms: 'yes' });
+    expect(formTransition.ok).toBe(true);
+    if (!formTransition.ok) return;
+    expect(formTransition.value.warnings).toContain('STALE_LAYOUT_UNRECOMPUTED');
+
     const serialized = await serializeDocument(metaTransition.value.document);
     expect(serialized.ok).toBe(true);
     if (!serialized.ok) return;
@@ -138,6 +147,9 @@ describe('Gate G-01 & G-06: Lossless Round-Trip & Unhandled Passthrough', () => 
     const nextFormSection = formTransition.value.document.sections.find((s) => s.kind === 'form');
     expect(nextFormSection?.parsedData).toEqual({ reviewer: 'Grace Hopper' });
     expect(nextFormSection?.isDirty).toBe(true);
+
+    // No %PMD:layout section in this fixture -- no staleness to report.
+    expect(formTransition.value.warnings).toEqual([]);
 
     const serialized = await serializeDocument(formTransition.value.document);
     expect(serialized.ok).toBe(true);

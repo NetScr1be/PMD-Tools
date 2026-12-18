@@ -184,6 +184,8 @@ export function updateFormSection(
   }
 
   const hasFormSection = document.sections.some((section) => section.kind === 'form');
+  const hasLayout = document.sections.some((sec) => sec.kind === 'layout');
+  const warnings: PmdWarningCode[] = hasLayout ? ['STALE_LAYOUT_UNRECOMPUTED'] : [];
 
   // A document with `:field`/`:check`/`:choice` directives in its body but
   // no `%PMD:form` section yet (real bug this fixes: `.map()` alone can only
@@ -216,7 +218,7 @@ export function updateFormSection(
         ...document,
         sections: nextSections,
       },
-      warnings: [],
+      warnings,
     });
   }
 
@@ -237,7 +239,7 @@ export function updateFormSection(
       ...document,
       sections: nextSections,
     },
-    warnings: [],
+    warnings,
   });
 }
 
