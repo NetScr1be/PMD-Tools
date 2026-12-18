@@ -1,6 +1,6 @@
 # Release Checklist: `PMD-Tools`
 **Document ID:** `RELEASE-CHECKLIST-PMD-TOOLS-001`
-**Version:** `1.0.0`
+**Version:** `1.1.0`
 
 A manual checklist for things the automated suite (`npm run verify:gates`, the one Playwright e2e test) does not cover: real behavior inside an actual Obsidian vault, and the real public-facing state after a release ships. Written after a release night where most of this was done ad hoc, from screenshots, with nothing to repeat next time.
 
@@ -14,8 +14,12 @@ A manual checklist for things the automated suite (`npm run verify:gates`, the o
 4. **Settings tab.** Open Settings -> Portable Markdown in a real vault running the freshly-built plugin. Click both buttons ("Open GitHub Issues", "Support via PayPal") and confirm each actually opens the right URL.
 5. **Exercise every sample in `samples/`, in a real vault, across all three editor modes (Author, Basic Preview, Raw Container):**
    - Valid samples (`minimal.pmd`, `article.pmd`, `invoice.pmd`, `form.pmd`, `report.pmd`, `pmd-protocol-tour.pmd`) render cleanly with no diagnostic banner.
-   - Anti-pattern samples (`bad-attribute.pmd`, `bad-base64.pmd`, `bad-cell.pmd`, `bad-column.pmd`, `bad-comment.pmd`, `bad-directive.pmd`, `bad-field.pmd`, `bad-form.pmd`, `bad-formula.pmd`, `bad-indent.pmd`, `bad-layout.pmd`, `bad-list-marker.pmd`, `bad-meta.pmd`, `bad-table.pmd`, `duplicate-id.pmd`, `missing-end.pmd`, `unclosed-fence.pmd`, `unknown-asset.pmd`, `unsupported-version.pmd`, `wrong-value.pmd`) each trigger Read-Only Diagnostic Mode with the correct error code and line number, not a silent failure or a crash.
-   - As of this writing none of these 20 anti-pattern samples are exercised by any automated test either (only `pmd-protocol-tour.pmd` is, for one specific regression) -- see the tracking issue for wiring at least some of them into `packages/core/tests/`.
+   - Anti-pattern samples do **not** all behave the same way -- confirmed against `packages/core/tests/invalid-samples.test.ts` and `parser.test.ts`, not assumed. Three real categories, not one:
+     - **Trigger Read-Only Diagnostic Mode for real**, with the correct error code and line number: `missing-end.pmd` (`MISSING_END_MARKER`), `unsupported-version.pmd` (`UNSUPPORTED_VERSION`), `bad-meta.pmd` (`BAD_META`), `bad-base64.pmd` (`BAD_BASE64`), `bad-cell.pmd` (`bad-cell`), `bad-column.pmd` (`bad-column`), `bad-formula.pmd` (`bad-formula`), `wrong-value.pmd` (`wrong-value`), `bad-table.pmd` (`bad-table`).
+     - **Known gaps -- render clean, no banner, on purpose, not yet validated:** `bad-attribute.pmd`, `bad-comment.pmd`, `bad-directive.pmd`, `bad-field.pmd`, `bad-form.pmd`, `bad-indent.pmd`, `bad-list-marker.pmd`, `duplicate-id.pmd`. Each has its own `KNOWN GAP`-prefixed test in `invalid-samples.test.ts` pinning this exact behavior -- a clean render here is a pass, not a bug.
+     - **Handled gracefully without a diagnostic banner:** `unknown-asset.pmd` (inline missing-asset placeholder), `unclosed-fence.pmd` (implicitly closed at the body boundary).
+     - **Opaque by design, not rendered/validated at all in Alpha:** `bad-layout.pmd`.
+   - All 20 are exercised by real automated tests as of #20 (closed) -- the earlier claim here that none were tested is stale.
 
 ## Post-release (after the tag/release exists)
 
