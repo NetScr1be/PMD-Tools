@@ -77,9 +77,9 @@ describe('@pmd-tools/core markdown sanitizer, logger & auth hooks', () => {
       '|:--|--:|--:|--:|',
       '| Paper, A4 | 12 | 4.50 | 54.00 |',
       '| Toner | 20 | 61.90 | 1238.00 |',
-      '| Subtotal | | | 1292.00 | {name=subtotal is="sum(above)"}',
-      '| VAT 22% | | | 284.24 | {name=vat is="round(subtotal * 0.22, 2)"}',
-      '| Total | | | 1576.24 | {is="subtotal + vat"}',
+      '| Subtotal | | | 1292.00 | {name=subtotal for=net is="sum(above)"}',
+      '| VAT 22% | | | 284.24 | {name=vat for=net is="round(subtotal * 0.22, 2)"}',
+      '| Total | | | 1576.24 | {for=net is="subtotal + vat"}',
       ':::',
     ].join('\n');
 

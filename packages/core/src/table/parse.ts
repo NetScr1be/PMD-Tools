@@ -33,6 +33,8 @@ export interface TableDataRow {
   readonly cells: readonly string[];
   readonly name: string | null;
   readonly formula: string | null;
+  /** The column names a row's own formula is about (SPEC.md §3.5: "The row's `for` attribute names the columns the formula is about"). Null if the row has no `for` attribute. */
+  readonly for: readonly string[] | null;
 }
 
 /** Where a joined place's real content actually lives, within the same block (header rows, or body rows) as the place itself. */
@@ -247,7 +249,9 @@ export function parseTableDirective(
     const { cells, rowAttrs } = splitTableRow(remainingLines[j]!);
     const name = rowAttrs.attrs['name'] ?? null;
     const formula = rowAttrs.attrs['is'] ?? null;
-    return { cells, name, formula };
+    const forRaw = rowAttrs.attrs['for'];
+    const forNames = forRaw === undefined ? null : forRaw.split(/\s+/).filter((s) => s.length > 0);
+    return { cells, name, formula, for: forNames };
   });
   const bodyJoins = resolveJoins(
     rows.map((r) => r.cells),
@@ -290,11 +294,33 @@ export function parseTableDirective(
       seenRowNames.add(row.name);
     }
   }
-  for (const row of rows) {
-    if (row.formula !== null && columns.length === 0) {
+  rows.forEach((row, rowIdx) => {
+    if (row.formula === null && row.for === null) return;
+    if (columns.length === 0) {
       errors.push({ code: 'bad-formula', message: 'A row has a formula only in a table directive with column lines.' });
+      return;
     }
-  }
+    if (row.formula === null || row.for === null) {
+      errors.push({ code: 'bad-formula', message: `Row ${rowIdx + 1}: "is" and "for" must be given together.` });
+      return;
+    }
+    const seenForNames = new Set<string>();
+    for (const forName of row.for) {
+      if (seenForNames.has(forName)) {
+        errors.push({ code: 'bad-formula', message: `Row ${rowIdx + 1}: "for" names "${forName}" more than once.` });
+        continue;
+      }
+      seenForNames.add(forName);
+      const colIdx = columns.findIndex((c) => c.name === forName);
+      if (colIdx === -1 || columns[colIdx]!.type !== 'number') {
+        errors.push({ code: 'bad-formula', message: `Row ${rowIdx + 1}: "for" names "${forName}", which is not a number column.` });
+        continue;
+      }
+      if (bodyJoins.has(`${rowIdx}:${colIdx}`)) {
+        errors.push({ code: 'bad-formula', message: `Row ${rowIdx + 1}: "for" names "${forName}", whose cell in this row is joined to another.` });
+      }
+    }
+  });
 
   // 4. Typed-cell literal validation -- skipped for a joined place, which
   // holds no text/number/date of its own (SPEC.md §3.5, "Types and formulas").
@@ -365,10 +391,12 @@ export function checkTableFormulas(table: ParsedTable): TableError[] {
       if (col.name === null) return; // a column's own formula needs the column to be nameable; an unnamed column simply has none.
       if (table.bodyJoins.has(`${rowIdx}:${colIdx}`)) return; // a joined place is never checked against a formula.
       const cellText = row.cells[colIdx] ?? '';
-      const rowHasOwnFormula = row.formula !== null;
+      // A row's own formula is about only the columns its own "for" names
+      // (SPEC.md §3.5) -- not every number column of the row, as PMD 0.1
+      // read it before the "for" attribute existed.
+      const rowHasOwnFormula = row.formula !== null && (row.for?.includes(col.name!) ?? false);
       const formulaSource = rowHasOwnFormula ? row.formula : col.formula;
       if (formulaSource === null) return;
-      if (rowHasOwnFormula && cellText === '') return; // row formula only checks non-empty cells.
 
       const parsed = parseFormula(formulaSource);
       if (!parsed.ok) {

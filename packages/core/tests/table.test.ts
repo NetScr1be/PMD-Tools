@@ -21,9 +21,9 @@ const INVOICE_LINES = [
   '|:--|--:|--:|--:|',
   '| Paper, A4 | 12 | 4.50 | 54.00 |',
   '| Toner | 20 | 61.90 | 1238.00 |',
-  '| Subtotal | | | 1292.00 | {name=subtotal is="sum(above)"}',
-  '| VAT 22% | | | 284.24 | {name=vat is="round(subtotal * 0.22, 2)"}',
-  '| Total | | | 1576.24 | {is="subtotal + vat"}',
+  '| Subtotal | | | 1292.00 | {name=subtotal for=net is="sum(above)"}',
+  '| VAT 22% | | | 284.24 | {name=vat for=net is="round(subtotal * 0.22, 2)"}',
+  '| Total | | | 1576.24 | {for=net is="subtotal + vat"}',
   '',
   'Order lines, net of VAT.',
 ];
@@ -200,5 +200,74 @@ describe('headersOfCell: portable-markdown/spec#11\'s proposed WCAG 1.3.1 rule, 
 
   it('an ordinary cell has its column header and its row header', () => {
     expect(headersOfCell(table, 0, 1)).toEqual(['2025', 'Net', 'North']);
+  });
+});
+
+describe('Row formulas need "for" (SPEC.md §3.5: "Name the columns that a row\'s formula is about")', () => {
+  const baseLines = [
+    ':: column {name=item}',
+    ':: column {name=qty type=number}',
+    ':: column {name=net type=number is="qty"}',
+    ':: column {name=gross type=number}',
+  ];
+
+  it('rejects "is" with no "for" (bad-formula)', () => {
+    const lines = [...baseLines, '| Item | Qty | Net | Gross |', '|--|--:|--:|--:|', '| a | 5 | 5 | 1 |', '| Total | | 5 | |  {is="sum(above)"}'];
+    const parsed = parseTableDirective(lines);
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.errors.some((e) => e.code === 'bad-formula' && e.message.includes('together'))).toBe(true);
+  });
+
+  it('rejects "for" with no "is" (bad-formula)', () => {
+    const lines = [...baseLines, '| Item | Qty | Net | Gross |', '|--|--:|--:|--:|', '| a | 5 | 5 | 1 |', '| Total | | 5 | |  {for=net}'];
+    const parsed = parseTableDirective(lines);
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.errors.some((e) => e.code === 'bad-formula' && e.message.includes('together'))).toBe(true);
+  });
+
+  it('rejects "for" naming a column twice (bad-formula)', () => {
+    const lines = [...baseLines, '| Item | Qty | Net | Gross |', '|--|--:|--:|--:|', '| a | 5 | 5 | 1 |', '| Total | | 5 | |  {for="net net" is="sum(above)"}'];
+    const parsed = parseTableDirective(lines);
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.errors.some((e) => e.code === 'bad-formula' && e.message.includes('more than once'))).toBe(true);
+  });
+
+  it('rejects "for" naming a column that is not a number column (bad-formula)', () => {
+    const lines = [...baseLines, '| Item | Qty | Net | Gross |', '|--|--:|--:|--:|', '| a | 5 | 5 | 1 |', '| Total | | 5 | |  {for=item is="sum(above)"}'];
+    const parsed = parseTableDirective(lines);
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.errors.some((e) => e.code === 'bad-formula' && e.message.includes('not a number column'))).toBe(true);
+  });
+
+  it('a row formula named by "for" applies only to that column, not every number column of the row', () => {
+    // "gross" has no formula of its own, and the Total row's formula is
+    // "for=net" only -- "gross"'s own Total cell is simply unchecked, not
+    // silently validated against the row's "sum(above)" formula.
+    const lines = [...baseLines, '| Item | Qty | Net | Gross |', '|--|--:|--:|--:|', '| a | 5 | 5 | 1 |', '| Total | | 5 | 999 |  {for=net is="sum(above)"}'];
+    const parsed = parseTableDirective(lines);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(checkTableFormulas(parsed.value)).toEqual([]);
+  });
+
+  it('"for" naming more than one column applies the row formula to each (space-separated)', () => {
+    const lines = [
+      ':: column {name=item}',
+      ':: column {name=net type=number}',
+      ':: column {name=gross type=number}',
+      '| Item | Net | Gross |',
+      '|--|--:|--:|',
+      '| a | 5 | 6 |',
+      '| b | 7 | 8 |',
+      '| Total | 12 | 14 |  {for="net gross" is="sum(above)"}',
+    ];
+    const parsed = parseTableDirective(lines);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(checkTableFormulas(parsed.value)).toEqual([]);
   });
 });
