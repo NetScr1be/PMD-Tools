@@ -36,6 +36,49 @@ interface LinkDefinition {
 const DEFINITION_LINE_RE = /^\[([^\]]+)\]:\s*(\S+)(?:\s+"([^"]*)")?\s*$/;
 
 /**
+ * Named character references (SPEC.md §3.3: "`&name;` is the character...
+ * the HTML Standard gives that name"). The real list has 2,125 entries --
+ * this is a practical common subset, not the full HTML5 table. Stated
+ * plainly as a scope limit, not silently passed off as complete.
+ */
+const NAMED_CHAR_REFS: Readonly<Record<string, string>> = {
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'",
+  copy: '©', reg: '®', trade: '™',
+  mdash: '—', ndash: '–', hellip: '…', nbsp: ' ',
+  lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”',
+  laquo: '«', raquo: '»',
+  deg: '°', plusmn: '±', times: '×', divide: '÷',
+  frac12: '½', frac14: '¼', frac34: '¾',
+  sect: '§', para: '¶', middot: '·',
+  bull: '•', dagger: '†', Dagger: '‡', permil: '‰',
+  euro: '€', pound: '£', yen: '¥', cent: '¢',
+  infin: '∞', ne: '≠', le: '≤', ge: '≥',
+  larr: '←', rarr: '→', uarr: '↑', darr: '↓', harr: '↔',
+  alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ',
+  pi: 'π', sigma: 'σ', omega: 'ω',
+};
+
+/**
+ * Replaces named (`&copy;`) and numeric (`&#169;`, `&#xA9;`) character
+ * references with the real character (SPEC.md §3.3). Any other ampersand
+ * is left as plain text. Must run before `escapeHtml`, which would
+ * otherwise escape the `&` of a reference before this ever sees it.
+ */
+function decodeCharacterReferences(text: string): string {
+  return text.replace(/&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|[a-zA-Z][a-zA-Z0-9]*);/g, (full, body: string) => {
+    if (body.startsWith('#x') || body.startsWith('#X')) {
+      const code = Number.parseInt(body.slice(2), 16);
+      return String.fromCodePoint(code === 0 || code > 0x10ffff ? 0xfffd : code);
+    }
+    if (body.startsWith('#')) {
+      const code = Number.parseInt(body.slice(1), 10);
+      return String.fromCodePoint(code === 0 || code > 0x10ffff ? 0xfffd : code);
+    }
+    return NAMED_CHAR_REFS[body] ?? full;
+  });
+}
+
+/**
  * Collects `[name]: target "title"` definitions from the body and returns
  * it with definition lines removed (SPEC.md §3: "It is no block of the
  * document, and nothing of it is shown"). Names are matched case-
@@ -236,34 +279,71 @@ function renderInlines(
     return `\u0000TOK${idx}\u0000`;
   };
 
-  // 1. Protect code spans first (highest precedence in SPEC.md §3.3).
+  // 1. Protect code spans first (highest precedence in SPEC.md §3.3). A
+  // line end inside a code span is a space, and the spaces before it stay
+  // (upstream 55a46c5) -- not dropped, and not left as a raw newline.
   let work = text.replace(/(`+)([\s\S]*?)\1/g, (_m, _ticks: string, code: string) => {
-    return stash(`<code>${escapeHtml(code)}</code>`);
+    return stash(`<code>${escapeHtml(code.replace(/\n/g, ' '))}</code>`);
   });
 
-  // 2. Hard breaks: backslash at line end.
+  // 1b. Named/numeric character references, read in text and in targets,
+  // not in code (already protected above) (SPEC.md §3.3, upstream c5f856e).
+  work = decodeCharacterReferences(work);
+
+  // 2. Hard breaks: a backslash, or two or more spaces, at the end of a
+  // line that is not the last of its block (upstream 55a46c5) -- a line
+  // with no following "\n" (the block's last line) naturally never
+  // matches either pattern, since both require a real line end to consume.
   work = work.replace(/\\\n/g, () => stash('<br />'));
+  work = work.replace(/ {2,}\n/g, () => stash('<br />'));
 
-  // 3. Images: ![alt](asset:<id>)
-  work = work.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, alt: string, target: string) => {
-    if (target.startsWith('asset:')) {
-      const assetId = target.slice('asset:'.length);
-      const resolved = assets.get(assetId);
-      if (resolved && resolved.mediaType.startsWith('image/')) {
-        return stash(`<img src="${resolved.dataUrl}" alt="${escapeHtml(alt)}" />`);
+  // 3. Images: ![alt](asset:<id>), target written as-is, between <angle
+  // brackets> (which may hold spaces), or empty (SPEC.md §3.3, upstream
+  // 9a02b33), with an optional "title" (upstream 637487b).
+  // Plain targets exclude ")" (the link's own closing delimiter) and
+  // whitespace, same as before this batch, but not "(" -- the old target
+  // capture already relied on that to pass unsafe-but-matched targets
+  // like "javascript:alert(1)" through to isSafeLinkTarget's own real
+  // rejection, rather than falling through to unmatched plain text; a
+  // tighter class here regressed that (caught by the existing XSS test).
+  const TARGET_AND_TITLE = /(?:<([^<>\n]*)>|([^)\s]*))(?:\s+"([^"]*)")?/.source;
+  work = work.replace(
+    new RegExp(`!\\[([^\\]]*)\\]\\(${TARGET_AND_TITLE}\\)`, 'g'),
+    (_m, alt: string, angleTarget: string | undefined, plainTarget: string | undefined) => {
+      const target = angleTarget ?? plainTarget ?? '';
+      if (target.startsWith('asset:')) {
+        const assetId = target.slice('asset:'.length);
+        const resolved = assets.get(assetId);
+        if (resolved && resolved.mediaType.startsWith('image/')) {
+          return stash(`<img src="${resolved.dataUrl}" alt="${escapeHtml(alt)}" />`);
+        }
+        return stash(`<span class="pmd-missing-asset">[missing asset: ${escapeHtml(assetId)}]</span>`);
       }
-      return stash(`<span class="pmd-missing-asset">[missing asset: ${escapeHtml(assetId)}]</span>`);
-    }
-    return stash(`<span class="pmd-blocked-image">[external image blocked: ${escapeHtml(alt)}]</span>`);
-  });
+      return stash(`<span class="pmd-blocked-image">[external image blocked: ${escapeHtml(alt)}]</span>`);
+    },
+  );
 
-  // 4. Links: [label](target)
-  work = work.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label: string, target: string) => {
-    const renderedLabel = renderInlines(label, assets, formAnswers, definitions);
-    if (isSafeLinkTarget(target)) {
-      return stash(`<a href="${escapeHtml(target)}" rel="noopener noreferrer">${renderedLabel}</a>`);
-    }
-    return stash(`<span class="pmd-link-text">${renderedLabel}</span>`);
+  // 4. Links: [label](target), with the same target forms and optional title as images.
+  work = work.replace(
+    new RegExp(`\\[([^\\]]+)\\]\\(${TARGET_AND_TITLE}\\)`, 'g'),
+    (_m, label: string, angleTarget: string | undefined, plainTarget: string | undefined, title: string | undefined) => {
+      const target = angleTarget ?? plainTarget ?? '';
+      const renderedLabel = renderInlines(label, assets, formAnswers, definitions);
+      if (isSafeLinkTarget(target)) {
+        const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
+        return stash(`<a href="${escapeHtml(target)}"${titleAttr} rel="noopener noreferrer">${renderedLabel}</a>`);
+      }
+      return stash(`<span class="pmd-link-text">${renderedLabel}</span>`);
+    },
+  );
+
+  // 4c. Autolinks: <https://...> or <name@example.org> (SPEC.md §3.3,
+  // upstream bc80343) -- the address is both the link text and its target.
+  work = work.replace(/<(https?:\/\/[^\s<>]+)>/g, (_m, url: string) => {
+    return stash(`<a href="${escapeHtml(url)}" rel="noopener noreferrer">${escapeHtml(url)}</a>`);
+  });
+  work = work.replace(/<([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})>/g, (_m, email: string) => {
+    return stash(`<a href="mailto:${escapeHtml(email)}" rel="noopener noreferrer">${escapeHtml(email)}</a>`);
   });
 
   // 4b. Reference-style images and links: ![alt][name] / [text][name],
@@ -351,9 +431,15 @@ function renderInlines(
   // 6. Escape remaining plain text so raw HTML renders literally.
   work = escapeHtml(work);
 
-  // 7. Strong and emphasis (* only per PMD 0.1).
+  // 7. Strong and emphasis: * or _ (upstream 8c4f6f4 added underscore).
+  // Scope limit, stated plainly: this is the simple paired-delimiter form,
+  // not CommonMark's full intraword/left-right-flanking delimiter-run
+  // algorithm -- an underscore inside a word (`a_b_c`) is treated as
+  // emphasis here, where CommonMark would leave it as plain text.
   work = work.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  work = work.replace(/__([^_\n]+)__/g, '<strong>$1</strong>');
   work = work.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+  work = work.replace(/_([^_\n]+)_/g, '<em>$1</em>');
 
   // 8. Soft breaks inside paragraph become spaces.
   work = work.replace(/\n/g, ' ');

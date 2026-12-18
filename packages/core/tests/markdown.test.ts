@@ -134,6 +134,47 @@ describe('@pmd-tools/core markdown sanitizer, logger & auth hooks', () => {
   });
 });
 
+describe('Inline-level CommonMark conformance, batch (SPEC.md §3.3)', () => {
+  it('underscore emphasis and strong, alongside asterisk (upstream 8c4f6f4)', () => {
+    const html = renderPmdBodyToHtml('_em_ and __strong__, same as *em* and **strong**.');
+    expect(html).toContain('<em>em</em>');
+    expect(html).toContain('<strong>strong</strong>');
+  });
+
+  it('a link or image may have a title, not shown on the page (upstream 637487b)', () => {
+    const html = renderPmdBodyToHtml('[text](https://example.org "My Title")');
+    expect(html).toContain('<a href="https://example.org" title="My Title" rel="noopener noreferrer">text</a>');
+  });
+
+  it('a target between angle brackets may hold a space, and an empty target is allowed (upstream 9a02b33)', () => {
+    const html = renderPmdBodyToHtml('[a file](<https://example.org/a file.pdf>)');
+    expect(html).toContain('<a href="https://example.org/a file.pdf"');
+    const emptyHtml = renderPmdBodyToHtml('[text]()');
+    expect(emptyHtml).toContain('pmd-link-text');
+  });
+
+  it('an address between angle brackets is a link: a URL or a mailto (upstream bc80343)', () => {
+    const html = renderPmdBodyToHtml('See <https://example.org/> or <name@example.org>.');
+    expect(html).toContain('<a href="https://example.org/" rel="noopener noreferrer">https://example.org/</a>');
+    expect(html).toContain('<a href="mailto:name@example.org" rel="noopener noreferrer">name@example.org</a>');
+  });
+
+  it('a named or numbered character is read as the character it names (upstream c5f856e)', () => {
+    const html = renderPmdBodyToHtml('Caf&eacute;? No -- &copy; 2026, &#169; too, and &#xA9; too.');
+    expect(html).toContain('© 2026, © too, and © too');
+  });
+
+  it('two or more trailing spaces are a hard break, not just a backslash (upstream 55a46c5)', () => {
+    const html = renderPmdBodyToHtml('Line one.   \nLine two.');
+    expect(html).toContain('<br />');
+  });
+
+  it('a line end inside a code span is a space, and the spaces before it stay (upstream 55a46c5)', () => {
+    const html = renderPmdBodyToHtml('`a  \nb`');
+    expect(html).toContain('<code>a   b</code>');
+  });
+});
+
 describe('Reference-style links and definitions (SPEC.md §3, upstream c1f6f0d)', () => {
   it('resolves [text][name] against a [name]: target "title" definition, and does not render the definition itself', () => {
     const body = ['Read [the specification][spec] first.', '', '[spec]: https://example.org/spec "The Spec"'].join('\n');
