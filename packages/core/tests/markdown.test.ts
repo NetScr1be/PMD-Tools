@@ -134,6 +134,42 @@ describe('@pmd-tools/core markdown sanitizer, logger & auth hooks', () => {
   });
 });
 
+describe('Reference-style links and definitions (SPEC.md §3, upstream c1f6f0d)', () => {
+  it('resolves [text][name] against a [name]: target "title" definition, and does not render the definition itself', () => {
+    const body = ['Read [the specification][spec] first.', '', '[spec]: https://example.org/spec "The Spec"'].join('\n');
+    const html = renderPmdBodyToHtml(body);
+    expect(html).toContain('<a href="https://example.org/spec" title="The Spec" rel="noopener noreferrer">the specification</a>');
+    expect(html).not.toContain('example.org/spec "The Spec"');
+    expect(html).not.toContain('[spec]:');
+  });
+
+  it('resolves ![alt][name] the same way, through an asset: target', () => {
+    const body = ['![A chart][chart]', '', '[chart]: asset:mychart'].join('\n');
+    const assets = new Map([['mychart', { mediaType: 'image/png', dataUrl: 'data:image/png;base64,AA==' }]] as const);
+    const html = renderPmdBodyToHtml(body, assets);
+    expect(html).toContain('<img src="data:image/png;base64,AA==" alt="A chart" />');
+  });
+
+  it('matches names case-insensitively, and the first of two colliding definitions is the one that counts', () => {
+    const body = ['Read [the specification][spec] first.', '', '[spec]: https://example.org/spec', '[Spec]: https://example.org/other'].join('\n');
+    const html = renderPmdBodyToHtml(body);
+    expect(html).toContain('href="https://example.org/spec"');
+    expect(html).not.toContain('example.org/other');
+  });
+
+  it('a name with no definition is left as literal text, not silently dropped', () => {
+    const html = renderPmdBodyToHtml('See [the missing one][ghost].');
+    expect(html).toContain('[the missing one][ghost]');
+  });
+
+  it('a run of definition lines with no blank line between them are each their own definition', () => {
+    const body = ['Read [spec][spec] and [old][old].', '', '[spec]: https://example.org/spec', '[old]: https://example.org/old'].join('\n');
+    const html = renderPmdBodyToHtml(body);
+    expect(html).toContain('href="https://example.org/spec"');
+    expect(html).toContain('href="https://example.org/old"');
+  });
+});
+
 describe('buildShadowPreviewContent', () => {
   it('separates meta fields with real whitespace, not run together (real bug: .join(\'\') produced "2026-12-15lang:")', () => {
     const parsed = parseDocument(
