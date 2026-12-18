@@ -626,6 +626,73 @@ function renderTableDirective(
   );
 }
 
+/**
+ * Expands a line's leading tabs (mixed with spaces) to the spaces they
+ * stand for, each reaching the next column that is a multiple of four
+ * (SPEC.md §3.1, upstream 171b34c). The rest of the line is untouched --
+ * a tab elsewhere on the line (inside text) is not a case this governs.
+ */
+function expandLeadingTabs(line: string): string {
+  let col = 0;
+  let i = 0;
+  while (i < line.length && (line[i] === ' ' || line[i] === '\t')) {
+    col += line[i] === '\t' ? 4 - (col % 4) : 1;
+    i += 1;
+  }
+  return i === 0 ? line : ' '.repeat(col) + line.slice(i);
+}
+
+/**
+ * For testing whether a line starts a new block: up to three leading
+ * spaces say nothing, as in CommonMark (SPEC.md §3.1, upstream 4cb967b)
+ * -- applies to headings, quotes, list markers, table rows, and the
+ * lines that open/close a directive or a code fence alike. Tabs are
+ * expanded first, so a line starting with a tab (= four columns) is
+ * NOT eligible for this tolerance, matching the four-space indented-
+ * code-block boundary.
+ */
+function blockStartView(line: string): string {
+  const expanded = expandLeadingTabs(line);
+  const m = /^( {0,3})(.*)$/.exec(expanded);
+  return m ? m[2]! : expanded;
+}
+
+const THEMATIC_BREAK_RE = /^(?:-[ \t]*){3,}$|^(?:\*[ \t]*){3,}$|^(?:_[ \t]*){3,}$/;
+
+/**
+ * Whether a (block-start-view) line starts some block other than a plain
+ * paragraph -- used both to stop paragraph collection and to decide
+ * whether a line lazily continues an open paragraph inside a quote or
+ * list item without repeating the quote's "&gt;" or the item's
+ * indentation (SPEC.md §3.1, upstream 690415d/6c9d3d0).
+ */
+function startsNonParagraphBlock(blockStartViewLine: string): boolean {
+  return (
+    THEMATIC_BREAK_RE.test(blockStartViewLine) ||
+    // A pure "=" or "-" run of any length (not just 3+) must also stop
+    // paragraph continuation, so a setext heading's underline (SPEC.md
+    // §3.1, upstream 1f28bf0) gets a chance to be recognized as one,
+    // rather than being silently absorbed as more paragraph text.
+    /^(?:=+|-+)[ \t]*$/.test(blockStartViewLine) ||
+    /^#{1,6}(?:[ \t]|$)/.test(blockStartViewLine) ||
+    /^<!--|^<\?|^<![a-zA-Z]|^<!\[CDATA\[/.test(blockStartViewLine) ||
+    HTML_TAG_START_RE.test(blockStartViewLine) ||
+    /^(?:`{3,}|~{3,})/.test(blockStartViewLine) ||
+    /^>/.test(blockStartViewLine) ||
+    /^:{2,}/.test(blockStartViewLine) ||
+    /^[-*+](?: |$)/.test(blockStartViewLine) ||
+    /^\d{1,9}[.)](?: |$)/.test(blockStartViewLine) ||
+    blockStartViewLine.trimStart().startsWith('|')
+  );
+}
+
+/** Bullet or ordered-list marker at the start of a (block-start-tolerant) line, with the text following it, if any, and how many spaces separate them. */
+const BULLET_MARKER_RE = /^([-*+])(?:( +)(.*))?$/;
+const ORDERED_MARKER_RE = /^(\d{1,9})[.)](?:( +)(.*))?$/;
+
+const HTML_PRE_LIKE_RE = /^<\/?(pre|script|style|textarea)(?:[ \t>]|$)/i;
+const HTML_TAG_START_RE = /^<\/?[a-zA-Z][a-zA-Z0-9-]*(?:[ \t>]|\/>|$)/;
+
 function renderBlockLines(
   lines: readonly string[],
   assets: ReadonlyMap<string, ResolvedAsset>,
@@ -636,20 +703,30 @@ function renderBlockLines(
   let i = 0;
 
   while (i < lines.length) {
-    const line = lines[i] ?? '';
-    if (line.trim() === '') {
+    const rawLine = lines[i] ?? '';
+    if (rawLine.trim() === '') {
       i += 1;
       continue;
     }
+    // One to three leading spaces say nothing before any block start
+    // (SPEC.md §3.1, upstream 4cb967b); tabs expand to the next
+    // multiple-of-four column first (upstream 171b34c).
+    const line = blockStartView(rawLine);
 
-    // Fenced code block (backticks only per PMD 0.1).
-    const fenceMatch = /^(`{3,})(.*)$/.exec(line);
+    // Fenced code block: backticks or tildes (SPEC.md §3.1, upstream
+    // 0893633). An unclosed fence already extends to where its container
+    // ends, via this loop's own i < lines.length bound -- that part needed
+    // no change (confirmed: already the "handled gracefully" behavior
+    // unclosed-fence.pmd exercises, not a gap).
+    const fenceMatch = /^(`{3,}|~{3,})(.*)$/.exec(line);
     if (fenceMatch) {
       const fence = fenceMatch[1]!;
+      const fenceChar = fence[0]!;
       const info = fenceMatch[2]?.trim() ?? '';
       const codeLines: string[] = [];
       i += 1;
-      while (i < lines.length && !(lines[i] ?? '').startsWith(fence)) {
+      const closeRe = new RegExp(`^ {0,3}\\${fenceChar}{${fence.length},}\\s*$`);
+      while (i < lines.length && !closeRe.test(lines[i] ?? '')) {
         const rawCodeLine = lines[i] ?? '';
         // SPEC.md §3.1: unescape leading `\%PMD:` inside code blocks.
         const unescaped = /^\\+(%PMD:.*)$/.test(rawCodeLine) ? rawCodeLine.slice(1) : rawCodeLine;
@@ -716,29 +793,102 @@ function renderBlockLines(
       continue;
     }
 
-    // Horizontal rule
-    if (line === '---') {
+    // Thematic break: three or more hyphens, asterisks or underscores,
+    // all the same (SPEC.md §3.1, upstream e32f490). A line that can be
+    // one is one, and no list item (upstream 51dc04d) -- checked before
+    // the bulleted-list branch below, so this always wins the ambiguity.
+    // Straight under an open paragraph, a run of only hyphens (or
+    // equals signs) is a setext heading underline instead (1f28bf0),
+    // which the paragraph branch below handles before falling through
+    // to here, so this is only reached when no paragraph was open.
+    if (THEMATIC_BREAK_RE.test(line)) {
       out.push('<hr />');
       i += 1;
       continue;
     }
 
-    // Headings (# to ######)
-    const headingMatch = /^(#{1,6})\s+(.+)$/.exec(line);
+    // ATX headings: "#" to "######", then a space/tab and text, or
+    // nothing at all -- an empty heading (SPEC.md §3.1, upstream
+    // c235d19). A run of "#" at the end of the line, after a space or
+    // tab, closes the heading and is no part of its text.
+    const headingMatch = /^(#{1,6})(?:[ \t]+(.*))?$/.exec(line);
     if (headingMatch) {
       const level = headingMatch[1]!.length;
-      const { text, attrs } = splitTrailingAttributes(headingMatch[2]!);
+      // The one separator space can do double duty: in "## ##" it is both
+      // "after the marker" and "before the closing run", so a rest that is
+      // ENTIRELY hashes (that single space already consumed) is a closing
+      // run over empty text, not text that happens to be "##".
+      let rest = headingMatch[2] ?? '';
+      rest = /^#+[ \t]*$/.test(rest) ? '' : rest.replace(/[ \t]+#+[ \t]*$/, '');
+      const { text, attrs } = splitTrailingAttributes(rest);
       out.push(`<h${level}${formatHtmlAttrs(attrs)}>${renderInlines(text, assets, formAnswers, definitions)}</h${level}>`);
       i += 1;
       continue;
     }
 
-    // Blockquote
+    // Raw HTML block: a line that starts an HTML block the way
+    // CommonMark's own conditions do (SPEC.md §3.1, upstream
+    // 6c9d3d0/c1f6f0d). PMD gives HTML no meaning -- read so everything
+    // around it reads as CommonMark would; its own lines are shown
+    // exactly as written, not parsed as real markup. Scope limit: any
+    // recognized tag name ends a block at the next blank line, not just
+    // CommonMark's specific list of block-level tag names with its own
+    // "alone on the line, doesn't interrupt a paragraph" nuance for an
+    // unrecognized tag like <span> -- a reasonable, simpler approximation.
+    // Not reported as the document-level validity error section 4 calls
+    // for ("a document that holds one is not valid") -- this renderer has
+    // no existing convention for surfacing body-level validity errors at
+    // all yet, same honest limitation as duplicate-definition/unused-
+    // definition.
+    if (/^<!--/.test(line) || /^<\?/.test(line) || /^<![a-zA-Z]/.test(line) || /^<!\[CDATA\[/.test(line) || HTML_TAG_START_RE.test(line)) {
+      const htmlLines: string[] = [];
+      const consumeUntil = (closes: (l: string) => boolean) => {
+        while (i < lines.length) {
+          htmlLines.push(lines[i]!);
+          const done = closes(lines[i] ?? '');
+          i += 1;
+          if (done) return;
+        }
+      };
+      if (/^<!--/.test(line)) {
+        consumeUntil((l) => l.includes('-->'));
+      } else if (/^<\?/.test(line)) {
+        consumeUntil((l) => l.includes('?>'));
+      } else if (/^<!\[CDATA\[/.test(line)) {
+        consumeUntil((l) => l.includes(']]>'));
+      } else if (/^<![a-zA-Z]/.test(line)) {
+        consumeUntil((l) => l.includes('>'));
+      } else if (HTML_PRE_LIKE_RE.test(line)) {
+        consumeUntil((l) => /<\/(?:pre|script|style|textarea)>/i.test(l));
+      } else {
+        while (i < lines.length && (lines[i] ?? '').trim() !== '') {
+          htmlLines.push(lines[i]!);
+          i += 1;
+        }
+      }
+      out.push(`<pre class="pmd-html-block">${escapeHtml(htmlLines.join('\n'))}</pre>`);
+      continue;
+    }
+
+    // Blockquote. A line of a paragraph inside it need not repeat the
+    // "&gt;" (lazy continuation, SPEC.md §3.1, upstream 690415d) as long
+    // as it doesn't itself start some other block.
     if (line.startsWith('>')) {
       const quoteLines: string[] = [];
-      while (i < lines.length && (lines[i] ?? '').startsWith('>')) {
-        quoteLines.push((lines[i] ?? '').replace(/^>\s?/, ''));
-        i += 1;
+      let quoteHasOpenParagraph = false;
+      while (i < lines.length) {
+        const cur = blockStartView(lines[i] ?? '');
+        if (cur.startsWith('>')) {
+          const content = cur.replace(/^>[ \t]?/, '');
+          quoteLines.push(content);
+          quoteHasOpenParagraph = content.trim() !== '' && !startsNonParagraphBlock(content);
+          i += 1;
+        } else if (quoteHasOpenParagraph && cur.trim() !== '' && !startsNonParagraphBlock(cur)) {
+          quoteLines.push(cur);
+          i += 1;
+        } else {
+          break;
+        }
       }
       out.push(`<blockquote>${renderBlockLines(quoteLines, assets, formAnswers, definitions)}</blockquote>`);
       continue;
@@ -800,26 +950,70 @@ function renderBlockLines(
       }
     }
 
-    // Bulleted or ordered list
-    if (/^- /.test(line) || /^\d{1,9}\. /.test(line)) {
-      const ordered = /^\d{1,9}\. /.test(line);
+    // Bulleted ("-", "*" or "+") or ordered ("<n>." or "<n>)") list
+    // (SPEC.md §3.1, upstream 51dc04d/861b409). An item beginning with a
+    // different one of the three bullet marks starts another list.
+    const bulletHead = BULLET_MARKER_RE.exec(line);
+    const orderedHead = ORDERED_MARKER_RE.exec(line);
+    if (bulletHead || orderedHead) {
+      const ordered = orderedHead !== null;
       const listTag = ordered ? 'ol' : 'ul';
+      const markerChar = ordered ? null : bulletHead![1]!;
       const items: string[] = [];
-      const itemPrefixRe = ordered ? /^\d{1,9}\. (.*)$/ : /^- (.*)$/;
-      const indentWidth = ordered ? line.indexOf('. ') + 2 : 2;
 
-      while (i < lines.length && itemPrefixRe.test(lines[i] ?? '')) {
-        const firstLine = itemPrefixRe.exec(lines[i]!)?.[1] ?? '';
-        const itemLines = [firstLine];
+      while (i < lines.length) {
+        const curView = blockStartView(lines[i] ?? '');
+        const head = ordered ? ORDERED_MARKER_RE.exec(curView) : BULLET_MARKER_RE.exec(curView);
+        if (!head) break;
+        if (!ordered && head[1] !== markerChar) break;
+
+        // Content starts where its text starts on the marker's line, one
+        // to four spaces after it; with nothing after the marker, content
+        // starts one space past it, on the next line (SPEC.md §3.1,
+        // upstream fd439f7/4cb967b/690415d).
+        const markerWidth = ordered ? head[1]!.length + 1 : 1;
+        const spacesAfter = head[2];
+        const firstContent = head[3];
+        const itemLines: string[] = [];
+        let contentStartCol: number;
+        let itemHasOpenParagraph: boolean;
+        if (spacesAfter === undefined || firstContent === undefined || firstContent === '') {
+          contentStartCol = markerWidth + 1;
+          itemHasOpenParagraph = false;
+        } else {
+          contentStartCol = markerWidth + Math.min(spacesAfter.length, 4);
+          itemLines.push(firstContent);
+          itemHasOpenParagraph = !startsNonParagraphBlock(firstContent);
+        }
         i += 1;
+
         while (i < lines.length) {
-          const next = lines[i] ?? '';
-          if (next === '' || next.startsWith(' '.repeat(indentWidth))) {
-            itemLines.push(next.slice(indentWidth));
+          const expanded = expandLeadingTabs(lines[i] ?? '');
+          if (expanded.trim() === '') {
+            itemLines.push('');
+            itemHasOpenParagraph = false;
             i += 1;
-          } else {
-            break;
+            continue;
           }
+          const leadingSpaces = expanded.length - expanded.trimStart().length;
+          if (leadingSpaces >= contentStartCol) {
+            const content = expanded.slice(contentStartCol);
+            itemLines.push(content);
+            itemHasOpenParagraph = !startsNonParagraphBlock(blockStartView(content));
+            i += 1;
+            continue;
+          }
+          // Lazy continuation: a line indented less than the item's
+          // content, but plain paragraph text (starts no other block),
+          // continues an already-open paragraph without the indentation
+          // (SPEC.md §3.1, upstream 690415d).
+          const asBlockStart = blockStartView(expanded);
+          if (itemHasOpenParagraph && !startsNonParagraphBlock(asBlockStart)) {
+            itemLines.push(asBlockStart);
+            i += 1;
+            continue;
+          }
+          break;
         }
         items.push(`<li>${renderBlockLines(itemLines, assets, formAnswers, definitions)}</li>`);
       }
@@ -827,21 +1021,24 @@ function renderBlockLines(
       continue;
     }
 
-    // Paragraph
-    const paraLines: string[] = [];
-    while (
-      i < lines.length &&
-      (lines[i] ?? '').trim() !== '' &&
-      !/^#{1,6}\s/.test(lines[i]!) &&
-      !/^```/.test(lines[i]!) &&
-      !/^>/.test(lines[i]!) &&
-      !/^:{2,}/.test(lines[i]!) &&
-      lines[i] !== '---' &&
-      !/^- /.test(lines[i]!) &&
-      !/^1\. /.test(lines[i]!)
-    ) {
+    // Paragraph, or a setext heading if immediately followed by a line of
+    // only "=" (level 1) or only "-" (level 2) -- the line is of any
+    // length, and is consumed as the heading's underline, not left as a
+    // separate block or more paragraph text (SPEC.md §3.1, upstream
+    // 1f28bf0).
+    const paraLines: string[] = [line];
+    i += 1;
+    while (i < lines.length && (lines[i] ?? '').trim() !== '' && !startsNonParagraphBlock(blockStartView(lines[i] ?? ''))) {
       paraLines.push(lines[i]!);
       i += 1;
+    }
+    const setextMatch = i < lines.length ? /^(=+|-+)[ \t]*$/.exec(blockStartView(lines[i] ?? '')) : null;
+    if (setextMatch) {
+      const level = setextMatch[1]!.startsWith('=') ? 1 : 2;
+      const { text, attrs } = splitTrailingAttributes(paraLines.join(' '));
+      out.push(`<h${level}${formatHtmlAttrs(attrs)}>${renderInlines(text, assets, formAnswers, definitions)}</h${level}>`);
+      i += 1;
+      continue;
     }
     out.push(`<p>${renderInlines(paraLines.join('\n'), assets, formAnswers, definitions)}</p>`);
   }

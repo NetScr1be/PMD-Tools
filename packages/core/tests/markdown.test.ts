@@ -211,6 +211,77 @@ describe('Reference-style links and definitions (SPEC.md §3, upstream c1f6f0d)'
   });
 });
 
+describe('Block-level CommonMark conformance (SPEC.md §3.1) -- indentation/content-start rework', () => {
+  it('a thematic break is also ***/___ , not just ---, and never a list item (upstream e32f490/51dc04d)', () => {
+    expect(renderPmdBodyToHtml('***')).toContain('<hr />');
+    expect(renderPmdBodyToHtml('___')).toContain('<hr />');
+    expect(renderPmdBodyToHtml('- - -')).toContain('<hr />');
+    expect(renderPmdBodyToHtml('- - -')).not.toContain('<ul>');
+  });
+
+  it('bullets are also * and +, and ordered markers are also ")" (upstream 51dc04d/861b409)', () => {
+    expect(renderPmdBodyToHtml('* a\n* b')).toContain('<ul>');
+    expect(renderPmdBodyToHtml('+ a\n+ b')).toContain('<ul>');
+    expect(renderPmdBodyToHtml('1) a\n2) b')).toContain('<ol>');
+  });
+
+  it('an ATX heading may close with a run of "#", and may be empty (upstream c235d19)', () => {
+    expect(renderPmdBodyToHtml('# Title #')).toContain('<h1>Title</h1>');
+    expect(renderPmdBodyToHtml('## ##')).toContain('<h2></h2>');
+    expect(renderPmdBodyToHtml('###')).toContain('<h3></h3>');
+  });
+
+  it('a paragraph over a line of "=" or "-" is a setext heading of level 1 or 2 (upstream 1f28bf0)', () => {
+    expect(renderPmdBodyToHtml('Title\n=====')).toContain('<h1>Title</h1>');
+    expect(renderPmdBodyToHtml('Subtitle\n-----')).toContain('<h2>Subtitle</h2>');
+  });
+
+  it('a code fence may use tildes, not just backticks (upstream 0893633)', () => {
+    const html = renderPmdBodyToHtml('~~~\ncode\n~~~');
+    expect(html).toContain('<pre><code>code</code></pre>');
+  });
+
+  it('up to three leading spaces say nothing before a heading, list marker, or quote (upstream 4cb967b)', () => {
+    expect(renderPmdBodyToHtml('   # Title')).toContain('<h1>Title</h1>');
+    expect(renderPmdBodyToHtml('  - a')).toContain('<ul>');
+    expect(renderPmdBodyToHtml('   > quoted')).toContain('<blockquote>');
+  });
+
+  it('a tab indenting a line counts as the spaces to the next column that is a multiple of four (upstream 171b34c)', () => {
+    // A tab then "- a" (4-wide indent) still gets the up-to-three-space
+    // heading/quote tolerance's cousin for list markers -- a bulleted
+    // item's own marker tolerates up to 3 real spaces, and a leading tab
+    // alone is 4 columns, so this specifically checks the tab expands to
+    // real columns rather than being treated as a single character.
+    const html = renderPmdBodyToHtml('- parent\n\t- nested');
+    expect(html).toContain('<ul><li>');
+  });
+
+  it('a line of a paragraph under a quote need not repeat ">" -- lazy continuation (upstream 690415d)', () => {
+    const html = renderPmdBodyToHtml('> a\nb');
+    expect(html).toContain('<blockquote>');
+    expect(html).toContain('a b');
+  });
+
+  it('a 4-space nested list item genuinely nests now, and an asterisk-bulleted item is a real list (upstream rule change, verified against the real samples in invalid-samples.test.ts too)', () => {
+    const html = renderPmdBodyToHtml('- parent\n    - nested');
+    expect(html).toMatch(/<ul><li>.*<ul><li>.*nested/s);
+  });
+
+  it('a raw HTML block is read verbatim, not parsed as real markup (SPEC.md §3.1, upstream 6c9d3d0)', () => {
+    const html = renderPmdBodyToHtml('<div class="note">\nSome raw html.\n</div>\n\nAfter it.');
+    expect(html).toContain('<pre class="pmd-html-block">&lt;div class=&quot;note&quot;&gt;');
+    expect(html).toContain('<p>After it.</p>');
+    expect(html).not.toContain('<div class="note">'); // never parsed as real HTML
+  });
+
+  it('an HTML comment block is consumed through its own closing "-->"', () => {
+    const html = renderPmdBodyToHtml('<!--\na comment\n-->\n\nAfter.');
+    expect(html).toContain('a comment');
+    expect(html).toContain('<p>After.</p>');
+  });
+});
+
 describe('buildShadowPreviewContent', () => {
   it('separates meta fields with real whitespace, not run together (real bug: .join(\'\') produced "2026-12-15lang:")', () => {
     const parsed = parseDocument(

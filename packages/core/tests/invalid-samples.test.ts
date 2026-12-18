@@ -108,18 +108,6 @@ describe('invalid samples: rendering gaps not yet validated (real file content)'
     expect(form?.parsedData).toMatchObject({ newsletter: 'yes' });
   });
 
-  it('KNOWN GAP: bad-indent.pmd (4-space nested list) is not recognized as nested, flattens into the parent item', () => {
-    const html = renderPmdBodyToHtml(readBody('bad-indent.pmd'), new Map());
-    expect(html).not.toContain('<ul><li><ul>');
-    expect(html).toContain('nested with four spaces');
-  });
-
-  it('KNOWN GAP: bad-list-marker.pmd (asterisk bullet) is not recognized as a list at all', () => {
-    const html = renderPmdBodyToHtml(readBody('bad-list-marker.pmd'), new Map());
-    expect(html).not.toContain('<ul>');
-    expect(html).toContain('* an asterisk bullet');
-  });
-
   it('KNOWN GAP: duplicate-id.pmd (two headings, same {#id}) both land in output HTML, no collision check', () => {
     const html = renderPmdBodyToHtml(readBody('duplicate-id.pmd'), new Map());
     const matches = html.match(/id="same"/g);
@@ -138,6 +126,17 @@ describe('invalid samples: already handled gracefully (real, verified positive b
     const html = renderPmdBodyToHtml(readBody('unclosed-fence.pmd'), new Map());
     expect(html).toContain('<pre><code');
     expect(html).toContain('echo never closed');
+  });
+
+  it("NO LONGER A GAP (upstream rule changed, 4cb967b/fd439f7/690415d/171b34c/403fb94; our own fix verified directly): bad-indent.pmd's 4-space nested list genuinely nests now -- both the sample's own premise and upstream's own fixture were retired, since the rule itself changed, not just our catching up to it", () => {
+    const html = renderPmdBodyToHtml(readBody('bad-indent.pmd'), new Map());
+    expect(html).toMatch(/<ul><li>.*<ul><li>.*nested with four spaces/s);
+  });
+
+  it("NO LONGER A GAP (upstream rule changed, 51dc04d; our own fix verified directly): bad-list-marker.pmd's asterisk bullet is a real list now, same reasoning as bad-indent.pmd above", () => {
+    const html = renderPmdBodyToHtml(readBody('bad-list-marker.pmd'), new Map());
+    expect(html).toContain('<ul><li>');
+    expect(html).toContain('an asterisk bullet');
   });
 });
 
