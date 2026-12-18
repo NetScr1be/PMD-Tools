@@ -290,6 +290,13 @@ function renderInlines(
   // not in code (already protected above) (SPEC.md §3.3, upstream c5f856e).
   work = decodeCharacterReferences(work);
 
+  // 1c. Escape: a backslash before any ASCII punctuation character is that
+  // character, literally (SPEC.md §3.3). Stashed (not just substituted) so
+  // an escaped delimiter like `\*` can never be misread as real markup by
+  // the emphasis/link/image passes below it -- a real bug this fixes:
+  // `\*not emphasis\*` previously still became `<em>`, backslashes and all.
+  work = work.replace(/\\([!-/:-@[-`{-~])/g, (_m, ch: string) => stash(escapeHtml(ch)));
+
   // 2. Hard breaks: a backslash, or two or more spaces, at the end of a
   // line that is not the last of its block (upstream 55a46c5) -- a line
   // with no following "\n" (the block's last line) naturally never

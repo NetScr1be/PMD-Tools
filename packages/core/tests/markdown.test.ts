@@ -173,6 +173,12 @@ describe('Inline-level CommonMark conformance, batch (SPEC.md §3.3)', () => {
     const html = renderPmdBodyToHtml('`a  \nb`');
     expect(html).toContain('<code>a   b</code>');
   });
+
+  it('a backslash before an ASCII punctuation character is that character, literally (SPEC.md §3.3) -- real bug: an escaped delimiter still triggered real markup', () => {
+    expect(renderPmdBodyToHtml('\\*not emphasis\\*')).toContain('<p>*not emphasis*</p>');
+    expect(renderPmdBodyToHtml('\\[not a link\\]')).toContain('<p>[not a link]</p>');
+    expect(renderPmdBodyToHtml('Water is H\\<sub\\>2\\</sub\\>O.')).toContain('H&lt;sub&gt;2&lt;/sub&gt;O');
+  });
 });
 
 describe('Reference-style links and definitions (SPEC.md §3, upstream c1f6f0d)', () => {
