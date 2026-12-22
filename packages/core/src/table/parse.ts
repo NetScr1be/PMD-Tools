@@ -394,7 +394,7 @@ export function checkTableFormulas(table: ParsedTable): TableError[] {
       // A row's own formula is about only the columns its own "for" names
       // (SPEC.md §3.5) -- not every number column of the row, as PMD 0.1
       // read it before the "for" attribute existed.
-      const rowHasOwnFormula = row.formula !== null && (row.for?.includes(col.name!) ?? false);
+      const rowHasOwnFormula = row.formula !== null && (row.for?.includes(col.name) ?? false);
       const formulaSource = rowHasOwnFormula ? row.formula : col.formula;
       if (formulaSource === null) return;
 
