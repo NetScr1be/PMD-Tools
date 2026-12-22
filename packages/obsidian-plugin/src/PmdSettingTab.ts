@@ -11,7 +11,7 @@
  * `this.manifest` instead.
  */
 
-import { App, PluginSettingTab, Setting } from 'obsidian';
+import { App, PluginSettingTab, Setting, type SettingDefinitionItem } from 'obsidian';
 import type PortableMarkdownPlugin from './main.js';
 
 const ISSUES_URL = 'https://github.com/NetScr1be/PMD-Tools/issues';
@@ -23,6 +23,31 @@ export class PmdSettingTab extends PluginSettingTab {
   public constructor(app: App, plugin: PortableMarkdownPlugin) {
     super(app, plugin);
     this.plugin = plugin;
+  }
+
+  /**
+   * Obsidian's declarative settings-search API (1.13.0+, PMD-Tools#25):
+   * without this, the two actions below don't appear in Obsidian's
+   * settings search for users on 1.13.0 or later. `display()` below
+   * stays as the imperative fallback -- manifest.json's minAppVersion
+   * is 1.5.0, well under 1.13.0, so it's a real requirement here, not
+   * just defensive: Obsidian only calls display() when this returns an
+   * empty array, i.e. on the pre-1.13.0 versions this plugin still
+   * supports.
+   */
+  public override getSettingDefinitions(): SettingDefinitionItem[] {
+    return [
+      {
+        name: 'Report an issue or ask a question',
+        desc: 'Opens this plugin’s GitHub issue tracker in your browser.',
+        action: () => window.open(ISSUES_URL, '_blank', 'noopener'),
+      },
+      {
+        name: 'Support this project',
+        desc: 'Opens this plugin’s funding page in your browser.',
+        action: () => window.open(FUNDING_URL, '_blank', 'noopener'),
+      },
+    ];
   }
 
   public override display(): void {
