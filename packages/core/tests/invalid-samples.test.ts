@@ -4,11 +4,14 @@ import { describe, expect, it } from 'vitest';
 import { checkTableFormulas, parseDocument, parseTableDirective, renderPmdBodyToHtml } from '../src/index.js';
 
 /**
- * `docs/pmd-spec/samples/invalid/` has 22 deliberately malformed `.pmd`
- * fixtures. Five are already exercised by `parser.test.ts`
- * (missing-end, section-order, unsupported-version, bad-meta, bad-base64)
- * at the document-parsing level. This file is the rest -- found entirely
- * unreferenced by any test (night-manager-style finding, PMD-Tools#20).
+ * `docs/pmd-spec/samples/invalid/` has 24 deliberately malformed `.pmd`
+ * fixtures (raw-html.pmd/duplicate-definition.pmd/unused-definition.pmd
+ * added, bad-indent.pmd/bad-list-marker.pmd retired, by advancing the
+ * submodule pin to c1f6f0d -- PMD-Tools#16). Five are already exercised
+ * by `parser.test.ts` (missing-end, section-order, unsupported-version,
+ * bad-meta, bad-base64) at the document-parsing level. This file is the
+ * rest -- found entirely unreferenced by any test (night-manager-style
+ * finding, PMD-Tools#20).
  *
  * Every assertion below is against the REAL file's actual, verified
  * output (confirmed by running it, not inferred from the filename) --
@@ -122,22 +125,46 @@ describe('invalid samples: already handled gracefully (real, verified positive b
     expect(html).toContain('missing asset: chart');
   });
 
-  it('unclosed-fence.pmd is implicitly closed at the body boundary, not left dangling or crashing', () => {
+  it('FIXED (upstream 403fb94): unclosed-fence.pmd still renders -- its content implicitly extends to the body boundary, not left dangling or crashing -- but the document is now flagged not valid (unclosed-fence), which it wasn\'t before', () => {
     const html = renderPmdBodyToHtml(readBody('unclosed-fence.pmd'), new Map());
     expect(html).toContain('<pre><code');
     expect(html).toContain('echo never closed');
+    expect(html).toContain('data-pmd-invalid="true"');
+    expect(html).toContain('unclosed-fence');
   });
 
-  it("NO LONGER A GAP (upstream rule changed, 4cb967b/fd439f7/690415d/171b34c/403fb94; our own fix verified directly): bad-indent.pmd's 4-space nested list genuinely nests now -- both the sample's own premise and upstream's own fixture were retired, since the rule itself changed, not just our catching up to it", () => {
-    const html = renderPmdBodyToHtml(readBody('bad-indent.pmd'), new Map());
-    expect(html).toMatch(/<ul><li>.*<ul><li>.*nested with four spaces/s);
+  it('FIXED (upstream 6c9d3d0): raw-html.pmd renders its HTML as the literal text it is, and flags the document not valid (raw-html)', () => {
+    const html = renderPmdBodyToHtml(readBody('raw-html.pmd'), new Map());
+    expect(html).toContain('&lt;sub&gt;2&lt;/sub&gt;');
+    expect(html).not.toContain('<sub>');
+    expect(html).toContain('data-pmd-invalid="true"');
+    expect(html).toContain('raw-html');
   });
 
-  it("NO LONGER A GAP (upstream rule changed, 51dc04d; our own fix verified directly): bad-list-marker.pmd's asterisk bullet is a real list now, same reasoning as bad-indent.pmd above", () => {
-    const html = renderPmdBodyToHtml(readBody('bad-list-marker.pmd'), new Map());
-    expect(html).toContain('<ul><li>');
-    expect(html).toContain('an asterisk bullet');
+  it('FIXED (upstream c1f6f0d): duplicate-definition.pmd keeps the first definition of a name and flags the document not valid (duplicate-definition)', () => {
+    const html = renderPmdBodyToHtml(readBody('duplicate-definition.pmd'), new Map());
+    expect(html).toContain('href="https://example.org/spec"');
+    expect(html).not.toContain('https://example.org/other');
+    expect(html).toContain('data-pmd-invalid="true"');
+    expect(html).toContain('duplicate-definition');
   });
+
+  it('FIXED (upstream c1f6f0d): unused-definition.pmd still renders the link that IS named, and flags the document not valid (unused-definition) for the one that holds a target nothing names', () => {
+    const html = renderPmdBodyToHtml(readBody('unused-definition.pmd'), new Map());
+    expect(html).toContain('href="https://example.org/spec"');
+    expect(html).toContain('data-pmd-invalid="true"');
+    expect(html).toContain('unused-definition');
+  });
+
+  // bad-indent.pmd and bad-list-marker.pmd's own "NO LONGER A GAP" tests
+  // were retired from here, not just left broken: advancing the
+  // docs/pmd-spec pin to c1f6f0d (to pick up raw-html.pmd/duplicate-
+  // definition.pmd/unused-definition.pmd above) removed both fixture
+  // files upstream, since the rule change that obsoleted them is now far
+  // enough in the past that upstream itself dropped the samples. The
+  // real behavior they pinned is still covered, fixture-free, in
+  // markdown.test.ts ("a 4-space nested list item genuinely nests now,
+  // and an asterisk-bulleted item is a real list").
 });
 
 describe('invalid samples: opaque-by-design, unaffected by rendering at all', () => {

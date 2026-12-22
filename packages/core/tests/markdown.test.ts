@@ -286,6 +286,23 @@ describe('Block-level CommonMark conformance (SPEC.md §3.1) -- indentation/cont
     expect(html).toContain('a comment');
     expect(html).toContain('<p>After.</p>');
   });
+
+  it('a link holds no link: of two written one in the other, the inner one is the link, and the outer brackets are text (SPEC.md §3.3, upstream aa54eb3)', () => {
+    const html = renderPmdBodyToHtml('[outer [inner](https://example.org/inner) text](https://example.org/outer)');
+    expect(html).toContain('[outer <a href="https://example.org/inner"');
+    // The outer "](https://example.org/outer)" is plain text, not a second <a> --
+    // its URL legitimately still appears in the output, just not as an href.
+    expect(html).toContain('text](https://example.org/outer)');
+    expect(html).not.toContain('href="https://example.org/outer"');
+    expect((html.match(/<a /g) ?? []).length).toBe(1);
+  });
+
+  it('a link holds an image, and an image holds a link: both allowed, unlike a link holding a link', () => {
+    const assets = new Map([['pic', { mediaType: 'image/png', dataUrl: 'data:image/png;base64,AA==' }]] as const);
+    const html = renderPmdBodyToHtml('[![alt](asset:pic)](https://example.org/target)', assets);
+    expect(html).toContain('<a href="https://example.org/target"');
+    expect(html).toContain('<img src="data:image/png;base64,AA==" alt="alt" />');
+  });
 });
 
 describe('buildShadowPreviewContent', () => {

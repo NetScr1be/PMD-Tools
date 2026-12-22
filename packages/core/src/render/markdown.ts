@@ -36,6 +36,40 @@ interface LinkDefinition {
 const DEFINITION_LINE_RE = /^\[([^\]]+)\]:\s*(\S+)(?:\s+"([^"]*)")?\s*$/;
 
 /**
+ * Document-level body validity error codes (SPEC.md §4): a file can parse
+ * cleanly and still not be valid. `raw-html` (any HTML, block or inline,
+ * upstream 6c9d3d0), `unclosed-fence` (a fenced code block with no closing
+ * line -- upstream 403fb94: the block's content still extends to its
+ * container's end, this is a separate, additional document-validity
+ * check, not a replacement for that parsing behavior), `duplicate-
+ * definition` and `unused-definition` (upstream c1f6f0d).
+ */
+export type MarkdownValidityCode = 'raw-html' | 'unclosed-fence' | 'duplicate-definition' | 'unused-definition';
+
+/**
+ * Mutable state threaded through a single render pass: body validity
+ * errors (SPEC.md §4), which reference-definition names got resolved
+ * against, and the stash of already-rendered inline HTML sentinel
+ * tokens. `tokens` has to be shared across the whole pass, not local to
+ * one `renderInlines` call -- a link's label, or a directive's content,
+ * is rendered by its own *recursive* call to `renderInlines`, and if
+ * that call stashed into its own fresh array, a sentinel left over from
+ * the OUTER call (e.g. an image already resolved before a link wraps
+ * it, "a link holds an image") would resolve against the wrong array
+ * and come back empty -- a real bug, caught by this file's own nested-
+ * link/image test, not assumed away.
+ */
+interface RenderContext {
+  readonly errors: Set<MarkdownValidityCode>;
+  readonly usedDefinitionNames: Set<string>;
+  readonly tokens: string[];
+}
+
+function newRenderContext(): RenderContext {
+  return { errors: new Set(), usedDefinitionNames: new Set(), tokens: [] };
+}
+
+/**
  * Named character references (SPEC.md §3.3: "`&name;` is the character...
  * the HTML Standard gives that name"). The real list has 2,125 entries --
  * this is a practical common subset, not the full HTML5 table. Stated
@@ -82,13 +116,12 @@ function decodeCharacterReferences(text: string): string {
  * Collects `[name]: target "title"` definitions from the body and returns
  * it with definition lines removed (SPEC.md §3: "It is no block of the
  * document, and nothing of it is shown"). Names are matched case-
- * insensitively; a second definition of the same name is ignored here
- * ("that is the one that counts" -- the first), and an unused definition
- * is silently kept but never resolved against. Neither is reported as a
- * validity error here -- that's section 4's `duplicate-definition`/
- * `unused-definition` checks, which is document-level validity checking
- * this render-only function does not do; a real remaining gap, not
- * silently claimed as handled.
+ * insensitively. CommonMark (and SPEC.md §4, upstream c1f6f0d) ignores a
+ * second definition of the same name ("that is the one that counts" --
+ * the first) but the document is not valid if it holds one
+ * (`duplicate-definition`, flagged into `errors` here); an unused
+ * definition is a separate, later check (`unused-definition`, checked in
+ * `renderPmdBodyToHtml` once every reference in the body has been seen).
  *
  * Scope limitation, stated plainly rather than overclaimed: a definition
  * is only recognised at the very start of the body or right after a
@@ -97,7 +130,10 @@ function decodeCharacterReferences(text: string): string {
  * Covers the common real case; full block-boundary awareness would need
  * much deeper integration with renderBlockLines' own block splitting.
  */
-function collectLinkDefinitions(lines: readonly string[]): {
+function collectLinkDefinitions(
+  lines: readonly string[],
+  errors: Set<MarkdownValidityCode>,
+): {
   readonly definitions: ReadonlyMap<string, LinkDefinition>;
   readonly lines: readonly string[];
 } {
@@ -116,6 +152,8 @@ function collectLinkDefinitions(lines: readonly string[]): {
         const name = m[1]!.toLowerCase();
         if (!definitions.has(name)) {
           definitions.set(name, { target: m[2]!, title: m[3] ?? null });
+        } else {
+          errors.add('duplicate-definition');
         }
         continue; // a run of consecutive definition lines are each their own definition.
       }
@@ -271,11 +309,11 @@ function renderInlines(
   assets: ReadonlyMap<string, ResolvedAsset>,
   formAnswers: ReadonlyMap<string, string>,
   definitions: ReadonlyMap<string, LinkDefinition> = new Map(),
+  ctx: RenderContext = newRenderContext(),
 ): string {
-  const tokens: string[] = [];
   const stash = (html: string): string => {
-    const idx = tokens.length;
-    tokens.push(html);
+    const idx = ctx.tokens.length;
+    ctx.tokens.push(html);
     return `\u0000TOK${idx}\u0000`;
   };
 
@@ -313,9 +351,15 @@ function renderInlines(
   // like "javascript:alert(1)" through to isSafeLinkTarget's own real
   // rejection, rather than falling through to unmatched plain text; a
   // tighter class here regressed that (caught by the existing XSS test).
+  //
+  // Label excludes "[" as well as "]" (not just "]") so a label can never
+  // swallow a nested bracket pair -- the regex engine then has to find its
+  // match starting at the INNER "[", which is exactly the "inner link/
+  // image wins" rule below needs to fall out of for free, with no special
+  // nesting logic of its own.
   const TARGET_AND_TITLE = /(?:<([^<>\n]*)>|([^)\s]*))(?:\s+"([^"]*)")?/.source;
   work = work.replace(
-    new RegExp(`!\\[([^\\]]*)\\]\\(${TARGET_AND_TITLE}\\)`, 'g'),
+    new RegExp(`!\\[([^\\[\\]]*)\\]\\(${TARGET_AND_TITLE}\\)`, 'g'),
     (_m, alt: string, angleTarget: string | undefined, plainTarget: string | undefined) => {
       const target = angleTarget ?? plainTarget ?? '';
       if (target.startsWith('asset:')) {
@@ -330,12 +374,19 @@ function renderInlines(
     },
   );
 
-  // 4. Links: [label](target), with the same target forms and optional title as images.
+  // 4. Links: [label](target), with the same target forms and optional
+  // title as images. Label excludes "[" too (upstream aa54eb3, "a link
+  // holds no link") -- see the image pass above for why that alone is
+  // enough to make the inner link win and the outer brackets fall out as
+  // plain text, with no separate nesting check needed. An image may still
+  // sit inside a link's label ("a link holds an image"): by this point
+  // any `![alt](...)` has already been resolved to a bracket-free
+  // stash sentinel by the image pass above, so it poses no conflict.
   work = work.replace(
-    new RegExp(`\\[([^\\]]+)\\]\\(${TARGET_AND_TITLE}\\)`, 'g'),
+    new RegExp(`\\[([^\\[\\]]+)\\]\\(${TARGET_AND_TITLE}\\)`, 'g'),
     (_m, label: string, angleTarget: string | undefined, plainTarget: string | undefined, title: string | undefined) => {
       const target = angleTarget ?? plainTarget ?? '';
-      const renderedLabel = renderInlines(label, assets, formAnswers, definitions);
+      const renderedLabel = renderInlines(label, assets, formAnswers, definitions, ctx);
       if (isSafeLinkTarget(target)) {
         const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
         return stash(`<a href="${escapeHtml(target)}"${titleAttr} rel="noopener noreferrer">${renderedLabel}</a>`);
@@ -358,9 +409,14 @@ function renderInlines(
   // full form is handled -- not the collapsed ([text][]) or shortcut
   // ([text] alone) reference forms, which risk false-positives on
   // ordinary bracketed text and aren't demonstrated in any real sample.
-  work = work.replace(/!\[([^\]]*)\]\[([^\]]+)\]/g, (full, alt: string, name: string) => {
+  // Both label and name exclude "[" too, same reasoning as step 3/4
+  // above. A name actually resolved against a real definition is recorded
+  // in `ctx.usedDefinitionNames`, so `renderPmdBodyToHtml` can flag any
+  // definition nothing named (`unused-definition`, upstream c1f6f0d).
+  work = work.replace(/!\[([^\[\]]*)\]\[([^\[\]]+)\]/g, (full, alt: string, name: string) => {
     const def = definitions.get(name.toLowerCase());
     if (!def) return full;
+    ctx.usedDefinitionNames.add(name.toLowerCase());
     if (def.target.startsWith('asset:')) {
       const assetId = def.target.slice('asset:'.length);
       const resolved = assets.get(assetId);
@@ -371,10 +427,11 @@ function renderInlines(
     }
     return stash(`<span class="pmd-blocked-image">[external image blocked: ${escapeHtml(alt)}]</span>`);
   });
-  work = work.replace(/\[([^\]]+)\]\[([^\]]+)\]/g, (full, label: string, name: string) => {
+  work = work.replace(/\[([^\[\]]+)\]\[([^\[\]]+)\]/g, (full, label: string, name: string) => {
     const def = definitions.get(name.toLowerCase());
     if (!def) return full;
-    const renderedLabel = renderInlines(label, assets, formAnswers, definitions);
+    ctx.usedDefinitionNames.add(name.toLowerCase());
+    const renderedLabel = renderInlines(label, assets, formAnswers, definitions, ctx);
     if (isSafeLinkTarget(def.target)) {
       const titleAttr = def.title ? ` title="${escapeHtml(def.title)}"` : '';
       return stash(`<a href="${escapeHtml(def.target)}"${titleAttr} rel="noopener noreferrer">${renderedLabel}</a>`);
@@ -430,8 +487,24 @@ function renderInlines(
       const safeTag = SAFE_ELEMENT_NAME_RE.test(name) && !UNSAFE_DIRECTIVE_TAG_NAMES.includes(name)
         ? name
         : 'span';
-      const inner = content !== undefined ? renderInlines(content, assets, formAnswers, definitions) : '';
+      const inner = content !== undefined ? renderInlines(content, assets, formAnswers, definitions, ctx) : '';
       return `${prefix}${stash(`<${safeTag}${formatHtmlAttrs(parsedAttrs)}>${inner}</${safeTag}>`)}`;
+    },
+  );
+
+  // 5b. Raw HTML in a line: a tag, a comment, a processing instruction, a
+  // declaration or a CDATA section, found where CommonMark finds them
+  // (SPEC.md §3.3, upstream 6c9d3d0). An autolink (step 4c, above) or an
+  // escaped "<" (step 1c, above) has already been stashed by this point,
+  // so what is left and still looks like one of these forms really is raw
+  // HTML -- rendered as the literal text it already would become at step
+  // 6 below, but also flagged: PMD gives it no meaning, and a document
+  // that holds it, in a line or as a block, is not valid (`raw-html`).
+  work = work.replace(
+    /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<![a-zA-Z][^>]*>|<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[a-zA-Z_:][-a-zA-Z0-9_.:]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/g,
+    (full: string) => {
+      ctx.errors.add('raw-html');
+      return stash(escapeHtml(full));
     },
   );
 
@@ -454,7 +527,7 @@ function renderInlines(
   // 9. Restore protected inline tokens. \u0000 is the sentinel delimiter
   // chosen at line 167 precisely because it cannot appear in real markdown text.
   // eslint-disable-next-line no-control-regex -- intentional sentinel, not an accidental control char
-  return work.replace(/\u0000TOK(\d+)\u0000/g, (_m, idxStr: string) => tokens[Number(idxStr)] ?? '');
+  return work.replace(/\u0000TOK(\d+)\u0000/g, (_m, idxStr: string) => ctx.tokens[Number(idxStr)] ?? '');
 }
 
 /**
@@ -538,10 +611,28 @@ export function renderPmdBodyToHtml(
   assets: ReadonlyMap<string, ResolvedAsset> = new Map(),
   formAnswers: ReadonlyMap<string, string> = new Map(),
 ): string {
+  const ctx = newRenderContext();
   const rawLines = bodyText.replaceAll('\r', '').split('\n');
-  const { definitions, lines } = collectLinkDefinitions(rawLines);
-  const html = renderBlockLines(lines, assets, formAnswers, definitions);
-  return sanitizeHtmlFragment(html);
+  const { definitions, lines } = collectLinkDefinitions(rawLines, ctx.errors);
+  const html = renderBlockLines(lines, assets, formAnswers, definitions, ctx);
+
+  // A definition nothing names is not valid either (SPEC.md §4, upstream
+  // c1f6f0d) -- checked only now that every reference in the body has had
+  // a chance to resolve against it and record its use.
+  for (const name of definitions.keys()) {
+    if (!ctx.usedDefinitionNames.has(name)) {
+      ctx.errors.add('unused-definition');
+      break;
+    }
+  }
+
+  const errorBanner =
+    ctx.errors.size > 0
+      ? `<div data-pmd-invalid="true"><ul class="pmd-body-errors">${[...ctx.errors]
+          .map((code) => `<li>${escapeHtml(code)}</li>`)
+          .join('')}</ul></div>`
+      : '';
+  return sanitizeHtmlFragment(errorBanner + html);
 }
 
 /**
@@ -563,6 +654,7 @@ function renderTableDirective(
   assets: ReadonlyMap<string, ResolvedAsset>,
   formAnswers: ReadonlyMap<string, string>,
   definitions: ReadonlyMap<string, LinkDefinition>,
+  ctx: RenderContext,
 ): string {
   const parsed = parseTableDirective(innerLines, directiveAttrs.attrs);
   const attrHtml = formatHtmlAttrs(directiveAttrs);
@@ -590,7 +682,7 @@ function renderTableDirective(
                 if (table.headerJoins.has(`${hr}:${hc}`)) return '';
                 const colSpan = colSpanOf(table.headerJoins, hr, hc);
                 const rowSpan = rowSpanOf(table.headerJoins, hr, hc);
-                return `<th${spanAttrs(colSpan, rowSpan)}>${renderInlines(text, assets, formAnswers, definitions)}</th>`;
+                return `<th${spanAttrs(colSpan, rowSpan)}>${renderInlines(text, assets, formAnswers, definitions, ctx)}</th>`;
               })
               .join('')}</tr>`,
           )
@@ -611,14 +703,14 @@ function renderTableDirective(
           const flagAttr = flagged ? ` data-pmd-wrong-value="true" title="${escapeHtml(flagged)}"` : '';
           const isRowHeader = colIdx < table.headerColumns;
           const tag = isRowHeader ? 'th' : 'td';
-          return `<${tag}${spanAttrs(colSpan, rowSpan)}${flagAttr}>${renderInlines(cellText, assets, formAnswers, definitions)}</${tag}>`;
+          return `<${tag}${spanAttrs(colSpan, rowSpan)}${flagAttr}>${renderInlines(cellText, assets, formAnswers, definitions, ctx)}</${tag}>`;
         })
         .join('');
       return `<tr>${cellsHtml}</tr>`;
     })
     .join('');
 
-  const captionHtml = table.caption ? `<p class="pmd-table-caption">${renderInlines(table.caption, assets, formAnswers, definitions)}</p>` : '';
+  const captionHtml = table.caption ? `<p class="pmd-table-caption">${renderInlines(table.caption, assets, formAnswers, definitions, ctx)}</p>` : '';
   const errorBannerHtml =
     formulaErrors.length > 0
       ? `<ul class="pmd-table-errors">${formulaErrors.map((e) => `<li>${escapeHtml(e.code)}: ${escapeHtml(e.message)}</li>`).join('')}</ul>`
@@ -705,6 +797,7 @@ function renderBlockLines(
   assets: ReadonlyMap<string, ResolvedAsset>,
   formAnswers: ReadonlyMap<string, string>,
   definitions: ReadonlyMap<string, LinkDefinition>,
+  ctx: RenderContext,
 ): string {
   const out: string[] = [];
   let i = 0;
@@ -721,10 +814,12 @@ function renderBlockLines(
     const line = blockStartView(rawLine);
 
     // Fenced code block: backticks or tildes (SPEC.md §3.1, upstream
-    // 0893633). An unclosed fence already extends to where its container
-    // ends, via this loop's own i < lines.length bound -- that part needed
-    // no change (confirmed: already the "handled gracefully" behavior
-    // unclosed-fence.pmd exercises, not a gap).
+    // 0893633). With no closing line the block's content still extends to
+    // where its container ends, via this loop's own i < lines.length
+    // bound -- that parsing behavior needed no change. But the document
+    // as a whole is then not valid (`unclosed-fence`, upstream 403fb94):
+    // a separate, additional document-level check, flagged below once the
+    // loop runs out of lines rather than finding a real closing line.
     const fenceMatch = /^(`{3,}|~{3,})(.*)$/.exec(line);
     if (fenceMatch) {
       const fence = fenceMatch[1]!;
@@ -739,6 +834,9 @@ function renderBlockLines(
         const unescaped = /^\\+(%PMD:.*)$/.test(rawCodeLine) ? rawCodeLine.slice(1) : rawCodeLine;
         codeLines.push(unescaped);
         i += 1;
+      }
+      if (i >= lines.length) {
+        ctx.errors.add('unclosed-fence');
       }
       i += 1;
       const langClass = info && /^[a-zA-Z0-9_-]+$/.test(info) ? ` class="language-${escapeHtml(info)}"` : '';
@@ -771,14 +869,14 @@ function renderBlockLines(
         i += 1;
       }
       if (name === 'table') {
-        out.push(renderTableDirective(innerLines, attrs, assets, formAnswers, definitions));
+        out.push(renderTableDirective(innerLines, attrs, assets, formAnswers, definitions, ctx));
         continue;
       }
 
       const safeTag = SAFE_ELEMENT_NAME_RE.test(name) && !UNSAFE_DIRECTIVE_TAG_NAMES.includes(name)
         ? name
         : 'div';
-      const innerHtml = renderBlockLines(innerLines, assets, formAnswers, definitions);
+      const innerHtml = renderBlockLines(innerLines, assets, formAnswers, definitions, ctx);
       out.push(`<${safeTag} data-pmd-directive="${escapeHtml(name)}"${formatHtmlAttrs(attrs)}>${innerHtml}</${safeTag}>`);
       continue;
     }
@@ -828,7 +926,7 @@ function renderBlockLines(
       let rest = headingMatch[2] ?? '';
       rest = /^#+[ \t]*$/.test(rest) ? '' : rest.replace(/[ \t]+#+[ \t]*$/, '');
       const { text, attrs } = splitTrailingAttributes(rest);
-      out.push(`<h${level}${formatHtmlAttrs(attrs)}>${renderInlines(text, assets, formAnswers, definitions)}</h${level}>`);
+      out.push(`<h${level}${formatHtmlAttrs(attrs)}>${renderInlines(text, assets, formAnswers, definitions, ctx)}</h${level}>`);
       i += 1;
       continue;
     }
@@ -842,12 +940,12 @@ function renderBlockLines(
     // CommonMark's specific list of block-level tag names with its own
     // "alone on the line, doesn't interrupt a paragraph" nuance for an
     // unrecognized tag like <span> -- a reasonable, simpler approximation.
-    // Not reported as the document-level validity error section 4 calls
-    // for ("a document that holds one is not valid") -- this renderer has
-    // no existing convention for surfacing body-level validity errors at
-    // all yet, same honest limitation as duplicate-definition/unused-
-    // definition.
+    // Flagged into ctx.errors as the document-level validity error
+    // section 4 calls for: "a document that holds one is not valid"
+    // (`raw-html`) -- a block of HTML, or one in a line (renderInlines'
+    // own step 5b), either one.
     if (/^<!--/.test(line) || /^<\?/.test(line) || /^<![a-zA-Z]/.test(line) || /^<!\[CDATA\[/.test(line) || HTML_TAG_START_RE.test(line)) {
+      ctx.errors.add('raw-html');
       const htmlLines: string[] = [];
       const consumeUntil = (closes: (l: string) => boolean) => {
         while (i < lines.length) {
@@ -897,7 +995,7 @@ function renderBlockLines(
           break;
         }
       }
-      out.push(`<blockquote>${renderBlockLines(quoteLines, assets, formAnswers, definitions)}</blockquote>`);
+      out.push(`<blockquote>${renderBlockLines(quoteLines, assets, formAnswers, definitions, ctx)}</blockquote>`);
       continue;
     }
 
@@ -942,13 +1040,13 @@ function renderBlockLines(
         const thead = headerRows
           .map((row) => {
             const { cells } = splitTableRow(row);
-            return `<tr>${cells.map((c) => `<th>${renderInlines(c, assets, formAnswers, definitions)}</th>`).join('')}</tr>`;
+            return `<tr>${cells.map((c) => `<th>${renderInlines(c, assets, formAnswers, definitions, ctx)}</th>`).join('')}</tr>`;
           })
           .join('');
         const tbody = bodyRows
           .map((row) => {
             const { cells, rowAttrs } = splitTableRow(row);
-            return `<tr${formatHtmlAttrs(rowAttrs)}>${cells.map((c) => `<td>${renderInlines(c, assets, formAnswers, definitions)}</td>`).join('')}</tr>`;
+            return `<tr${formatHtmlAttrs(rowAttrs)}>${cells.map((c) => `<td>${renderInlines(c, assets, formAnswers, definitions, ctx)}</td>`).join('')}</tr>`;
           })
           .join('');
         out.push(`<table><thead>${thead}</thead><tbody>${tbody}</tbody></table>`);
@@ -1022,7 +1120,7 @@ function renderBlockLines(
           }
           break;
         }
-        items.push(`<li>${renderBlockLines(itemLines, assets, formAnswers, definitions)}</li>`);
+        items.push(`<li>${renderBlockLines(itemLines, assets, formAnswers, definitions, ctx)}</li>`);
       }
       out.push(`<${listTag}>${items.join('')}</${listTag}>`);
       continue;
@@ -1043,11 +1141,11 @@ function renderBlockLines(
     if (setextMatch) {
       const level = setextMatch[1]!.startsWith('=') ? 1 : 2;
       const { text, attrs } = splitTrailingAttributes(paraLines.join(' '));
-      out.push(`<h${level}${formatHtmlAttrs(attrs)}>${renderInlines(text, assets, formAnswers, definitions)}</h${level}>`);
+      out.push(`<h${level}${formatHtmlAttrs(attrs)}>${renderInlines(text, assets, formAnswers, definitions, ctx)}</h${level}>`);
       i += 1;
       continue;
     }
-    out.push(`<p>${renderInlines(paraLines.join('\n'), assets, formAnswers, definitions)}</p>`);
+    out.push(`<p>${renderInlines(paraLines.join('\n'), assets, formAnswers, definitions, ctx)}</p>`);
   }
 
   return out.join('\n');
