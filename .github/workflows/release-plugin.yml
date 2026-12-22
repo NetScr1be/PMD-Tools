@@ -16,6 +16,12 @@ on:
       # created some other way, bypassing this workflow (and the
       # attestation/checksum fixes added here) entirely.
       - '*'
+  # Lets `verify:gates` and the attestation step be exercised for real,
+  # in the actual CI environment, without creating a public release --
+  # the only way to otherwise reach the attestation step is a real tag
+  # push, which also runs the "Create GitHub Release" step below. The
+  # repo is public, so a throwaway tag isn't a safe way to test this.
+  workflow_dispatch: {}
 
 permissions:
   contents: write
@@ -55,6 +61,10 @@ jobs:
             packages/obsidian-plugin/styles.css
 
       - name: Create GitHub Release with Obsidian plugin artifacts
+        # Only on a real tag push -- a manual workflow_dispatch run (see
+        # above) is for testing verify:gates/attestation in CI without
+        # publishing anything.
+        if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
           files: |
