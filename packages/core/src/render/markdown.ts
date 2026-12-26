@@ -42,9 +42,21 @@ const DEFINITION_LINE_RE = /^\[([^\]]+)\]:\s*(\S+)(?:\s+"([^"]*)")?\s*$/;
  * line -- upstream 403fb94: the block's content still extends to its
  * container's end, this is a separate, additional document-validity
  * check, not a replacement for that parsing behavior), `duplicate-
- * definition` and `unused-definition` (upstream c1f6f0d).
+ * definition` and `unused-definition` (upstream c1f6f0d). `bad-attribute`,
+ * `bad-directive`, `bad-field`, `bad-form` and `duplicate-id` (SPEC.md §4,
+ * PMD-Tools#24) are the remaining declared validity rules @pmd-tools/core
+ * didn't check yet, now implemented here alongside the above.
  */
-export type MarkdownValidityCode = 'raw-html' | 'unclosed-fence' | 'duplicate-definition' | 'unused-definition';
+export type MarkdownValidityCode =
+  | 'raw-html'
+  | 'unclosed-fence'
+  | 'duplicate-definition'
+  | 'unused-definition'
+  | 'bad-attribute'
+  | 'bad-directive'
+  | 'bad-field'
+  | 'bad-form'
+  | 'duplicate-id';
 
 /**
  * Mutable state threaded through a single render pass: body validity
@@ -63,10 +75,19 @@ interface RenderContext {
   readonly errors: Set<MarkdownValidityCode>;
   readonly usedDefinitionNames: Set<string>;
   readonly tokens: string[];
+  /** SPEC.md §4 "Ids": every heading/directive/table-row id seen so far, across the whole body. */
+  readonly seenIds: Set<string>;
+  /**
+   * SPEC.md §4 "Fields": a name belongs to one `field`, to one `check`, or
+   * to the `choice`s of one group (whose values all differ). `kind` is
+   * 'field' | 'check' | 'choice'; `values` is populated only for a
+   * 'choice' group, tracking which values that group has already used.
+   */
+  readonly fieldNames: Map<string, { kind: string; values?: Set<string> }>;
 }
 
 function newRenderContext(): RenderContext {
-  return { errors: new Set(), usedDefinitionNames: new Set(), tokens: [] };
+  return { errors: new Set(), usedDefinitionNames: new Set(), tokens: [], seenIds: new Set(), fieldNames: new Map() };
 }
 
 /**
@@ -273,6 +294,29 @@ export function parseAttributes(raw: string): ParsedAttributes {
   return { id, classes, attrs };
 }
 
+const VALID_LANG_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{1,8})*$/;
+
+/**
+ * SPEC.md §4 "Ids" and "Attributes": checks an id/lang pair pulled from any
+ * heading, directive or table row against the rest of the document seen so
+ * far. Separate from `formatHtmlAttrs` (which only *formats* safe
+ * attributes) because `formatHtmlAttrs` has no `RenderContext` and is
+ * called from table-row rendering too, where threading one through would
+ * touch far more than this validity check needs.
+ */
+function checkAttrValidity(parsed: ParsedAttributes, ctx: RenderContext): void {
+  if (parsed.id) {
+    if (ctx.seenIds.has(parsed.id)) {
+      ctx.errors.add('duplicate-id');
+    } else {
+      ctx.seenIds.add(parsed.id);
+    }
+  }
+  if (parsed.attrs['lang'] && !VALID_LANG_RE.test(parsed.attrs['lang'])) {
+    ctx.errors.add('bad-attribute');
+  }
+}
+
 /**
  * Formats safe `id`, `class`, and `lang` HTML attributes from parsed PMD attributes.
  */
@@ -454,6 +498,32 @@ function renderInlines(
             `<span class="pmd-form-invalid" title="bad-field: missing or invalid name">[invalid :${escapeHtml(name)}]</span>`,
           )}`;
         }
+        // SPEC.md §4 "Fields": a field/check/choice directive has no
+        // content of its own -- content is for the label text beside it.
+        if (content !== undefined) {
+          ctx.errors.add('bad-field');
+        }
+        // SPEC.md §4 "Fields": a name belongs to one field, to one check,
+        // or to the choices of one group, whose values all differ.
+        const existing = ctx.fieldNames.get(fieldName);
+        if (name === 'choice') {
+          const choiceValueForDedup = parsedAttrs.attrs['value'];
+          if (!existing) {
+            ctx.fieldNames.set(fieldName, { kind: 'choice', values: choiceValueForDedup ? new Set([choiceValueForDedup]) : new Set() });
+          } else if (existing.kind !== 'choice') {
+            ctx.errors.add('bad-field');
+          } else if (choiceValueForDedup) {
+            if (existing.values!.has(choiceValueForDedup)) {
+              ctx.errors.add('bad-field');
+            } else {
+              existing.values!.add(choiceValueForDedup);
+            }
+          }
+        } else if (existing) {
+          ctx.errors.add('bad-field');
+        } else {
+          ctx.fieldNames.set(fieldName, { kind: name });
+        }
         if (name === 'field') {
           const currentValue = formAnswers.get(fieldName) ?? '';
           return `${prefix}${stash(
@@ -479,6 +549,12 @@ function renderInlines(
         )}`;
       }
       if (name === 'page') {
+        // SPEC.md §4 "Page references": a page directive has an `of`
+        // attribute and no content -- literal bracket text like `:page[12]`
+        // is not a label to display, it's an invalid directive.
+        if (content !== undefined) {
+          ctx.errors.add('bad-directive');
+        }
         const targetId = parsedAttrs.attrs['of'] ?? '?';
         return `${prefix}${stash(
           `<span class="pmd-page-badge" title="Page reference">[page: ${escapeHtml(targetId)}]</span>`,
@@ -488,6 +564,7 @@ function renderInlines(
         ? name
         : 'span';
       const inner = content !== undefined ? renderInlines(content, assets, formAnswers, definitions, ctx) : '';
+      checkAttrValidity(parsedAttrs, ctx);
       return `${prefix}${stash(`<${safeTag}${formatHtmlAttrs(parsedAttrs)}>${inner}</${safeTag}>`)}`;
     },
   );
@@ -626,6 +703,16 @@ export function renderPmdBodyToHtml(
     }
   }
 
+  // SPEC.md §4 "Form": every entry of the form section names a field of
+  // the body -- checked only now that the body render has collected every
+  // real field/check/choice name that actually exists (ctx.fieldNames).
+  for (const formKey of formAnswers.keys()) {
+    if (!ctx.fieldNames.has(formKey)) {
+      ctx.errors.add('bad-form');
+      break;
+    }
+  }
+
   const errorBanner =
     ctx.errors.size > 0
       ? `<div data-pmd-invalid="true"><ul class="pmd-body-errors">${[...ctx.errors]
@@ -657,6 +744,7 @@ function renderTableDirective(
   ctx: RenderContext,
 ): string {
   const parsed = parseTableDirective(innerLines, directiveAttrs.attrs);
+  checkAttrValidity(directiveAttrs, ctx);
   const attrHtml = formatHtmlAttrs(directiveAttrs);
 
   if (!parsed.ok) {
@@ -877,6 +965,7 @@ function renderBlockLines(
         ? name
         : 'div';
       const innerHtml = renderBlockLines(innerLines, assets, formAnswers, definitions, ctx);
+      checkAttrValidity(attrs, ctx);
       out.push(`<${safeTag} data-pmd-directive="${escapeHtml(name)}"${formatHtmlAttrs(attrs)}>${innerHtml}</${safeTag}>`);
       continue;
     }
@@ -892,6 +981,7 @@ function renderBlockLines(
         const safeTag = SAFE_ELEMENT_NAME_RE.test(name) && !UNSAFE_DIRECTIVE_TAG_NAMES.includes(name)
           ? name
           : 'div';
+        checkAttrValidity(attrs, ctx);
         out.push(`<${safeTag} data-pmd-directive="${escapeHtml(name)}"${formatHtmlAttrs(attrs)}></${safeTag}>`);
       }
       i += 1;
@@ -926,6 +1016,7 @@ function renderBlockLines(
       let rest = headingMatch[2] ?? '';
       rest = /^#+[ \t]*$/.test(rest) ? '' : rest.replace(/[ \t]+#+[ \t]*$/, '');
       const { text, attrs } = splitTrailingAttributes(rest);
+      checkAttrValidity(attrs, ctx);
       out.push(`<h${level}${formatHtmlAttrs(attrs)}>${renderInlines(text, assets, formAnswers, definitions, ctx)}</h${level}>`);
       i += 1;
       continue;
@@ -1046,6 +1137,7 @@ function renderBlockLines(
         const tbody = bodyRows
           .map((row) => {
             const { cells, rowAttrs } = splitTableRow(row);
+            checkAttrValidity(rowAttrs, ctx);
             return `<tr${formatHtmlAttrs(rowAttrs)}>${cells.map((c) => `<td>${renderInlines(c, assets, formAnswers, definitions, ctx)}</td>`).join('')}</tr>`;
           })
           .join('');
@@ -1141,6 +1233,7 @@ function renderBlockLines(
     if (setextMatch) {
       const level = setextMatch[1]!.startsWith('=') ? 1 : 2;
       const { text, attrs } = splitTrailingAttributes(paraLines.join(' '));
+      checkAttrValidity(attrs, ctx);
       out.push(`<h${level}${formatHtmlAttrs(attrs)}>${renderInlines(text, assets, formAnswers, definitions, ctx)}</h${level}>`);
       i += 1;
       continue;

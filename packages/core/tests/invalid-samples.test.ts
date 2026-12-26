@@ -79,42 +79,52 @@ describe('invalid samples: table/formula errors (real file content, not inline d
 });
 
 describe('invalid samples: rendering gaps not yet validated (real file content)', () => {
-  it('KNOWN GAP: bad-attribute.pmd (invalid BCP-47 lang tag) renders without validating the tag', () => {
+  // All five below were KNOWN GAP (PMD-Tools#24, SPEC.md §4) until this pass.
+  // bad-comment.pmd is not among them -- see the opaque-by-design describe
+  // block further down for why that one isn't a gap this code can close.
+
+  it('#24 FIXED: bad-attribute.pmd (invalid BCP-47 lang tag) renders without the tag and flags bad-attribute', () => {
     const html = renderPmdBodyToHtml(readBody('bad-attribute.pmd'), new Map());
     expect(html).toContain('<span>liberté, égalité, fraternité</span>');
+    expect(html).toContain('data-pmd-invalid="true"');
+    expect(html).toContain('bad-attribute');
   });
 
-  it('KNOWN GAP: bad-comment.pmd (quote anchor text not in body) renders without checking the anchor', () => {
-    const html = renderPmdBodyToHtml(readBody('bad-comment.pmd'), new Map());
-    // %PMD:comments is opaque-alpha regardless -- never reaches this body-only render path.
-    expect(html).toContain('Revenue grew in every region.');
-  });
-
-  it('KNOWN GAP: bad-directive.pmd (:page[] literal text) is silently discarded, not flagged', () => {
+  it('#24 FIXED: bad-directive.pmd (:page[] literal text) still shows the page badge but flags bad-directive', () => {
     const html = renderPmdBodyToHtml(readBody('bad-directive.pmd'), new Map());
     expect(html).toContain('pmd-page-badge');
     expect(html).not.toContain('>12<');
+    expect(html).toContain('data-pmd-invalid="true"');
+    expect(html).toContain('bad-directive');
   });
 
-  it('KNOWN GAP: bad-field.pmd (two :field{} directives, same name) renders two colliding inputs, no dedup check', () => {
+  it('#24 FIXED: bad-field.pmd (two :field{} directives, same name) still renders both inputs but flags bad-field', () => {
     const html = renderPmdBodyToHtml(readBody('bad-field.pmd'), new Map());
     const matches = html.match(/data-pmd-field-name="name"/g);
     expect(matches).toHaveLength(2);
+    expect(html).toContain('data-pmd-invalid="true"');
+    expect(html).toContain('bad-field');
   });
 
-  it('KNOWN GAP: bad-form.pmd (%PMD:form key with no matching body :field{}) is accepted without cross-validation', () => {
+  it('#24 FIXED: bad-form.pmd (%PMD:form key with no matching body :field{}) is parsed as before but flags bad-form at render', () => {
     const bytes = fs.readFileSync(path.join(INVALID_DIR, 'bad-form.pmd'));
     const result = parseDocument(bytes);
     if (!result.ok) throw new Error('bad-form.pmd failed to parse');
     const form = result.value.sections.find((s) => s.kind === 'form');
     expect(form?.isOpaqueAlpha).toBe(false);
     expect(form?.parsedData).toMatchObject({ newsletter: 'yes' });
+    const formAnswers = new Map(Object.entries(form!.parsedData as Record<string, string>));
+    const html = renderPmdBodyToHtml(readBody('bad-form.pmd'), new Map(), formAnswers);
+    expect(html).toContain('data-pmd-invalid="true"');
+    expect(html).toContain('bad-form');
   });
 
-  it('KNOWN GAP: duplicate-id.pmd (two headings, same {#id}) both land in output HTML, no collision check', () => {
+  it('#24 FIXED: duplicate-id.pmd (two headings, same {#id}) still renders both ids but flags duplicate-id', () => {
     const html = renderPmdBodyToHtml(readBody('duplicate-id.pmd'), new Map());
     const matches = html.match(/id="same"/g);
     expect(matches).toHaveLength(2);
+    expect(html).toContain('data-pmd-invalid="true"');
+    expect(html).toContain('duplicate-id');
   });
 });
 
@@ -174,5 +184,22 @@ describe('invalid samples: opaque-by-design, unaffected by rendering at all', ()
     if (!result.ok) throw new Error('bad-layout.pmd failed to parse');
     const layout = result.value.sections.find((s) => s.kind === 'layout');
     expect(layout?.isOpaqueAlpha).toBe(true);
+  });
+
+  // PMD-Tools#24 listed bad-comment.pmd as a known gap too, but %PMD:comments
+  // is in OPAQUE_ALPHA_KINDS (parser/parse.ts) alongside layout and
+  // signature -- genuinely unparsed in Alpha, same category as bad-layout.pmd
+  // above, not a partial implementation gap like the five FIXED above it.
+  // Validating a comment's `quote` against its anchored block would mean
+  // parsing a section the design deliberately leaves opaque.
+  it('bad-comment.pmd stays opaque -- %PMD:comments is never validated or rendered in Alpha, same as layout', () => {
+    const bytes = fs.readFileSync(path.join(INVALID_DIR, 'bad-comment.pmd'));
+    const result = parseDocument(bytes);
+    if (!result.ok) throw new Error('bad-comment.pmd failed to parse');
+    const comments = result.value.sections.find((s) => s.kind === 'comments');
+    expect(comments?.isOpaqueAlpha).toBe(true);
+    const body = result.value.sections.find((s) => s.kind === 'body');
+    const html = renderPmdBodyToHtml(body!.parsedData as string, new Map());
+    expect(html).toContain('Revenue grew in every region.');
   });
 });
