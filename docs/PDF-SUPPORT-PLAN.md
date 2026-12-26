@@ -4,16 +4,15 @@
 
 ## Summary
 
-People will need PDF and PMD side by side while they switch, so PMD-Tools should have basic PDF support. We start simple, with one feature:
+People will need PDF and PMD side by side while they switch, so PMD-Tools should have basic PDF support. The first version has three features, each kept simple:
 
-- **First version: export.** Save a `.pmd` file as a PDF.
+1. **Export:** save a `.pmd` file as a PDF.
+2. **Import:** turn a PDF's text into a draft `.pmd` marked "needs review".
+3. **Compare:** show the original PDF beside the draft while the user cleans it up.
 
-Two more may follow once export works:
+If something has to wait, it is compare, not import.
 
-- **Later: import.** Turn a PDF's text into a draft `.pmd` marked "needs review".
-- **Later: compare.** Show the original PDF beside the draft while the user cleans it up.
-
-Export will use the upstream PMD layout engine. The first step is a small trial of that engine inside Obsidian, because export depends on it.
+Export will use the upstream PMD layout engine. Import and compare will use PDF.js and don't depend on that engine, so the two parts can move separately.
 
 ## Why
 
@@ -23,7 +22,7 @@ Export will use the upstream PMD layout engine. The first step is a small trial 
 
 **Out of scope:** merging, splitting, compressing, signing or editing PDFs. Free tools already do these, and they don't help anyone move to PMD.
 
-## First version: Export PMD to PDF
+## Feature 1: Export PMD to PDF
 
 Tracked in #23 (Download PDF button in Obsidian). Starter fonts are tracked in #29.
 
@@ -50,7 +49,7 @@ Either way, export adds the fonts to any note that has none, so export works reg
 
 For a sense of size, `article.pmd` embeds four font files and is about 140 KB in total.
 
-## Later: Import a PDF as a draft
+## Feature 2: Import a PDF as a draft
 
 The import would read the text, make a best guess at headings and paragraphs, and save a new `.pmd` marked "needs review". The original PDF would not be changed.
 
@@ -62,12 +61,12 @@ Manual cleanup is unavoidable, and a newer PMD spec will not fix it. Many PDFs s
 | Headings | Guessed from font size. |
 | Tables | Text comes through, but rows and columns have to be guessed or rebuilt by hand. |
 | Page headers, footers and page numbers | Mixed in with the text unless filtered out. |
-| Images, forms and comments | Not in the first import version. |
+| Images, forms and comments | Not in the first version. |
 | Scans | No text to read without OCR. The import should say so and stop. |
 
 Neither the PMD spec nor pmd-rs describes PDF import, so there is nothing upstream to reuse.
 
-## Later: Compare the original and the draft
+## Feature 3: Compare the original and the draft
 
 Show the PDF in one pane and the draft in the other, so cleanup is a matter of checking rather than trial and error. Synchronized scrolling can wait.
 
@@ -102,21 +101,22 @@ Show the PDF in one pane and the draft in the other, so cleanup is a matter of c
 
 ## Order of work
 
-**First version**
+**Export**
 
 1. **Trial the upstream module.** Build it, load it in Obsidian on desktop and mobile, and export one sample. If it doesn't work there, fall back to option B.
 2. **Add the starter fonts** (#29) and the setting for new notes.
 3. **Ship export** in the plugin and the PWA (#23).
 
-**Later**
+**Import and compare**
 
-4. **Trial import** on about ten real PDFs, then decide whether the drafts save enough time to be worth shipping.
-5. **Ship import and compare together**, since import is hard to clean up without the original in view.
+1. **Trial import** on about ten real PDFs to see what the drafts get right and wrong.
+2. **Ship import**, starting with headings and paragraphs. Table text comes through as plain lines.
+3. **Ship compare**, with import if it is ready and soon after if not. Until then, users can open the PDF in a second pane themselves.
 
-If the trial works, export could arrive before the planned `v0.3.0`.
+If the export trial works, export could arrive before the planned `v0.3.0`.
 
 ## Decisions (2026-12-26)
 
-1. **Scope:** keep it simple at first. Export comes first, and import and compare come later.
+1. **Scope:** export, import and compare, each kept simple at first. Compare is the one that can wait.
 2. **Upstream engine:** PMD-Tools may depend on it.
 3. **Fonts:** always available, with a configurable option for new notes.
