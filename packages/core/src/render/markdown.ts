@@ -413,7 +413,7 @@ function renderInlines(
   // above. A name actually resolved against a real definition is recorded
   // in `ctx.usedDefinitionNames`, so `renderPmdBodyToHtml` can flag any
   // definition nothing named (`unused-definition`, upstream c1f6f0d).
-  work = work.replace(/!\[([^\[\]]*)\]\[([^\[\]]+)\]/g, (full, alt: string, name: string) => {
+  work = work.replace(/!\[([^[\]]*)\]\[([^[\]]+)\]/g, (full, alt: string, name: string) => {
     const def = definitions.get(name.toLowerCase());
     if (!def) return full;
     ctx.usedDefinitionNames.add(name.toLowerCase());
@@ -427,7 +427,7 @@ function renderInlines(
     }
     return stash(`<span class="pmd-blocked-image">[external image blocked: ${escapeHtml(alt)}]</span>`);
   });
-  work = work.replace(/\[([^\[\]]+)\]\[([^\[\]]+)\]/g, (full, label: string, name: string) => {
+  work = work.replace(/\[([^[\]]+)\]\[([^[\]]+)\]/g, (full, label: string, name: string) => {
     const def = definitions.get(name.toLowerCase());
     if (!def) return full;
     ctx.usedDefinitionNames.add(name.toLowerCase());
