@@ -22,6 +22,8 @@ The proposed route is to reuse the upstream PMD layout engine for export, and PD
 
 ## Feature 1: Export PMD to PDF
 
+Tracked in #23 (Download PDF button in Obsidian). Starter fonts are tracked in #29.
+
 A PDF library can write a PDF file, but it cannot decide where PMD's lines and pages break. That layout work is the hard part, and PMD-Tools does not have it yet.
 
 Upstream [pmd-rs](https://github.com/portable-markdown/pmd-rs) does. Its `pmd-web` crate compiles the layout engine to WebAssembly (code that runs in a browser) and includes a function that returns the file as a PDF. It is MIT licensed.
