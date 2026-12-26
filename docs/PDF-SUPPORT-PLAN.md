@@ -31,7 +31,14 @@ Upstream [pmd-rs](https://github.com/portable-markdown/pmd-rs) does. Its `pmd-we
 | **A. Use the upstream module (proposed)** | Layout and PDF export are already written, and pages should match other PMD tools. | Adds a Rust build step and a dependency on a young project. PMD-Tools would no longer be entirely its own code. |
 | **B. Write our own layout, then use LibPDF** | Keeps PMD-Tools independent. | Means implementing the upstream layout rules (`LAYOUT.md`, about 12,000 words, still a draft for PMD 0.2) before export can work. |
 
-**Fonts have to be solved in either case.** Under the upstream rules, a file must embed every font it uses, and a missing font is an error. A new note created by PMD-Tools has no fonts or style section, so the upstream engine would reject it for export. PMD-Tools would need to add a default font and style, either when a note is created or when it is exported.
+**Fonts: embed them as assets, as we already do.** The upstream rules require every font a file uses to be embedded in it. PMD-Tools already has a working approach: the font data goes in the file as a base64 `%PMD:asset`, and an `@font-face` rule in `%PMD:style` points to it. `article.pmd`, `form.pmd`, `invoice.pmd` and `report.pmd` in `samples/` are built this way, and both previews load their fonts.
+
+Export would apply the same approach to notes that have no font yet, such as those made with "New PMD note", by adding a standard set of font assets and the matching style. Two details to cover:
+
+- **Styles:** regular, plus bold and italic where the note uses them. Upstream does not fake a missing bold or italic.
+- **Characters:** the font must contain every character in the note, or upstream reports an error.
+
+For a sense of size, `article.pmd` embeds four font files and is about 140 KB in total.
 
 ## Feature 2: Import a PDF as a draft
 
@@ -86,7 +93,7 @@ Show the PDF in one pane and the draft in the other, so cleanup is a matter of c
 ## Proposed order
 
 1. **Trial the upstream module.** Build it, load it in Obsidian on desktop and mobile, and export one sample. This settles option A or B.
-2. **Add a default font and style**, so ordinary notes can be exported.
+2. **Reuse the font-as-asset approach for ordinary notes**, by adding the standard font assets and style when a note has none.
 3. **Ship export** in the plugin and the PWA.
 4. **Trial import** on about ten real PDFs, then decide whether the drafts save enough time to be worth shipping.
 5. **Ship import and compare together**, since import is hard to clean up without the original in view.
@@ -97,4 +104,4 @@ If option A works, export could arrive before the planned `v0.3.0`.
 
 1. Is the scope right: export, import as a draft, and compare?
 2. Is it acceptable for PMD-Tools to depend on the upstream engine, or should it stay entirely its own code?
-3. Should the default font be added to every new note, or only at export? Adding it to every note makes files larger but keeps them self-contained.
+3. Should the font assets be added when a note is created, or only at export? Adding them at creation makes every note larger but keeps it self-contained.
