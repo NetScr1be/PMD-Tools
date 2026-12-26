@@ -35,6 +35,8 @@ export interface TableDataRow {
   readonly formula: string | null;
   /** The column names a row's own formula is about (SPEC.md §3.5: "The row's `for` attribute names the columns the formula is about"). Null if the row has no `for` attribute. */
   readonly for: readonly string[] | null;
+  /** SPEC.md §4 "Ids": a table row is one of the construct kinds an {#id} can attach to. Null if the row's own attribute block has none. */
+  readonly id: string | null;
 }
 
 /** Where a joined place's real content actually lives, within the same block (header rows, or body rows) as the place itself. */
@@ -251,7 +253,7 @@ export function parseTableDirective(
     const formula = rowAttrs.attrs['is'] ?? null;
     const forRaw = rowAttrs.attrs['for'];
     const forNames = forRaw === undefined ? null : forRaw.split(/\s+/).filter((s) => s.length > 0);
-    return { cells, name, formula, for: forNames };
+    return { cells, name, formula, for: forNames, id: rowAttrs.id ?? null };
   });
   const bodyJoins = resolveJoins(
     rows.map((r) => r.cells),

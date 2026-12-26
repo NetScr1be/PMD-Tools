@@ -335,3 +335,66 @@ describe('buildShadowPreviewContent', () => {
     expect(/data-pmd-field-name="ok"[^>]*checked/.test(html)).toBe(true);
   });
 });
+
+describe('SPEC.md §4 validity, PMD-Tools#30 (found reviewing #24, no real fixture in docs/pmd-spec for these)', () => {
+  it('bad-form: a check answered neither yes nor no flags bad-form', () => {
+    const html = renderPmdBodyToHtml(':check{name=agree} I agree.', new Map(), new Map([['agree', 'maybe']]));
+    expect(html).toContain('data-pmd-invalid="true"');
+    expect(html).toContain('bad-form');
+  });
+
+  it('bad-form: a choice answered a value its own group never declared flags bad-form', () => {
+    const body = ':choice{name=size value=small} Small\n:choice{name=size value=large} Large';
+    const html = renderPmdBodyToHtml(body, new Map(), new Map([['size', 'medium']]));
+    expect(html).toContain('bad-form');
+  });
+
+  it('bad-form: a choice answered a value its group DID declare stays clean (no false positive)', () => {
+    const body = ':choice{name=size value=small} Small\n:choice{name=size value=large} Large';
+    const html = renderPmdBodyToHtml(body, new Map(), new Map([['size', 'small']]));
+    expect(html).not.toContain('data-pmd-invalid="true"');
+  });
+
+  it('bad-directive: a page directive with no "of" attribute at all flags bad-directive', () => {
+    const html = renderPmdBodyToHtml('See page :page{}.', new Map());
+    expect(html).toContain('bad-directive');
+  });
+
+  it('bad-field: an invalid/missing name now flags the document, not just an inline span', () => {
+    const html = renderPmdBodyToHtml(':field{name=Bad_Name} label', new Map());
+    expect(html).toContain('data-pmd-invalid="true"');
+    expect(html).toContain('bad-field');
+  });
+
+  it('bad-field: a choice with no value now flags the document, not just an inline span', () => {
+    const html = renderPmdBodyToHtml(':choice{name=size} no value', new Map());
+    expect(html).toContain('bad-field');
+  });
+
+  it('unknown-id: a link to an id nothing in the body declares flags unknown-id', () => {
+    const html = renderPmdBodyToHtml('[broken](#nowhere)', new Map());
+    expect(html).toContain('unknown-id');
+  });
+
+  it('unknown-id: a link pointing FORWARD to a real id later in the document stays clean (deferred check, same reasoning as unused-definition)', () => {
+    const html = renderPmdBodyToHtml('[jump](#later)\n\n# Later {#later}', new Map());
+    expect(html).not.toContain('data-pmd-invalid="true"');
+  });
+
+  it('unknown-id: a real link to a structured table row\'s own {#id} stays clean -- the exact case PMD-Tools#30 flagged as a false-positive risk before this fix (real sample: docs/pmd-spec/samples/invoice.pmd\'s own {#total} row)', () => {
+    const body = 'See [the total](#total) below.\n\n::: table\n| A | B |\n|--:|--:|\n| 1 | 2 | {#total}\n:::\n';
+    const html = renderPmdBodyToHtml(body, new Map());
+    expect(html).not.toContain('data-pmd-invalid="true"');
+    expect(html).toContain('id="total"');
+  });
+
+  it('duplicate-id: a field/check/choice directive\'s own {#id} is checked too, not just headings -- checkAttrValidity wasn\'t called in that branch before this fix', () => {
+    const html = renderPmdBodyToHtml('# One {#dup}\n\n:field{name=x #dup}', new Map());
+    expect(html).toContain('duplicate-id');
+  });
+
+  it('bad-attribute: a field directive\'s own lang attribute is checked too, same reason as the id case above', () => {
+    const html = renderPmdBodyToHtml(':field{name=x lang=notalang}', new Map());
+    expect(html).toContain('bad-attribute');
+  });
+});

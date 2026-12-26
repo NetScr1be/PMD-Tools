@@ -44,8 +44,10 @@ const DEFINITION_LINE_RE = /^\[([^\]]+)\]:\s*(\S+)(?:\s+"([^"]*)")?\s*$/;
  * check, not a replacement for that parsing behavior), `duplicate-
  * definition` and `unused-definition` (upstream c1f6f0d). `bad-attribute`,
  * `bad-directive`, `bad-field`, `bad-form` and `duplicate-id` (SPEC.md §4,
- * PMD-Tools#24) are the remaining declared validity rules @pmd-tools/core
- * didn't check yet, now implemented here alongside the above.
+ * PMD-Tools#24), and `unknown-id` plus the remaining depth of `bad-field`/
+ * `bad-form`/`bad-directive` (PMD-Tools#30, found reviewing #24) are the
+ * declared validity rules @pmd-tools/core didn't check yet, now
+ * implemented here alongside the above.
  */
 export type MarkdownValidityCode =
   | 'raw-html'
@@ -56,7 +58,8 @@ export type MarkdownValidityCode =
   | 'bad-directive'
   | 'bad-field'
   | 'bad-form'
-  | 'duplicate-id';
+  | 'duplicate-id'
+  | 'unknown-id';
 
 /**
  * Mutable state threaded through a single render pass: body validity
@@ -84,10 +87,26 @@ interface RenderContext {
    * 'choice' group, tracking which values that group has already used.
    */
   readonly fieldNames: Map<string, { kind: string; values?: Set<string> }>;
+  /**
+   * SPEC.md §4 "Internal links"/"Page references": every `#id` link target
+   * and every `page` directive's `of` value, collected during the render
+   * pass. Checked against `seenIds` only after the whole body has
+   * rendered (same reasoning as `usedDefinitionNames`): a link can point
+   * forward to an id that hasn't been seen yet at the point the link
+   * itself is rendered.
+   */
+  readonly referencedIds: Set<string>;
 }
 
 function newRenderContext(): RenderContext {
-  return { errors: new Set(), usedDefinitionNames: new Set(), tokens: [], seenIds: new Set(), fieldNames: new Map() };
+  return {
+    errors: new Set(),
+    usedDefinitionNames: new Set(),
+    tokens: [],
+    seenIds: new Set(),
+    fieldNames: new Map(),
+    referencedIds: new Set(),
+  };
 }
 
 /**
@@ -432,6 +451,12 @@ function renderInlines(
       const target = angleTarget ?? plainTarget ?? '';
       const renderedLabel = renderInlines(label, assets, formAnswers, definitions, ctx);
       if (isSafeLinkTarget(target)) {
+        // SPEC.md §4 "Internal links": every #id target names an id in
+        // the body (unknown-id) -- recorded here, checked later once the
+        // whole body has rendered (a link may point forward).
+        if (target.startsWith('#')) {
+          ctx.referencedIds.add(target.slice(1));
+        }
         const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
         return stash(`<a href="${escapeHtml(target)}"${titleAttr} rel="noopener noreferrer">${renderedLabel}</a>`);
       }
@@ -477,6 +502,9 @@ function renderInlines(
     ctx.usedDefinitionNames.add(name.toLowerCase());
     const renderedLabel = renderInlines(label, assets, formAnswers, definitions, ctx);
     if (isSafeLinkTarget(def.target)) {
+      if (def.target.startsWith('#')) {
+        ctx.referencedIds.add(def.target.slice(1));
+      }
       const titleAttr = def.title ? ` title="${escapeHtml(def.title)}"` : '';
       return stash(`<a href="${escapeHtml(def.target)}"${titleAttr} rel="noopener noreferrer">${renderedLabel}</a>`);
     }
@@ -492,8 +520,14 @@ function renderInlines(
       }
       const parsedAttrs = rawAttrs ? parseAttributes(rawAttrs) : { classes: [], attrs: {} };
       if (name === 'field' || name === 'check' || name === 'choice') {
+        // SPEC.md §4 "Ids"/"Attributes": a field/check/choice is an inline
+        // directive too -- its own {#id}/{lang=} is checked the same as
+        // any other construct's, not skipped just because this block
+        // returns early below instead of falling to the generic branch.
+        checkAttrValidity(parsedAttrs, ctx);
         const fieldName = parsedAttrs.attrs['name'];
         if (!fieldName || !/^[a-z][a-z0-9-]*$/.test(fieldName)) {
+          ctx.errors.add('bad-field');
           return `${prefix}${stash(
             `<span class="pmd-form-invalid" title="bad-field: missing or invalid name">[invalid :${escapeHtml(name)}]</span>`,
           )}`;
@@ -539,6 +573,7 @@ function renderInlines(
         // choice: a group of radios sharing `name`, one value per directive, at most one chosen per group.
         const choiceValue = parsedAttrs.attrs['value'];
         if (!choiceValue) {
+          ctx.errors.add('bad-field');
           return `${prefix}${stash(
             `<span class="pmd-form-invalid" title="bad-field: choice has no value">[invalid :choice]</span>`,
           )}`;
@@ -549,13 +584,23 @@ function renderInlines(
         )}`;
       }
       if (name === 'page') {
+        checkAttrValidity(parsedAttrs, ctx);
         // SPEC.md §4 "Page references": a page directive has an `of`
         // attribute and no content -- literal bracket text like `:page[12]`
-        // is not a label to display, it's an invalid directive.
-        if (content !== undefined) {
+        // is not a label to display, it's an invalid directive. Missing
+        // `of` entirely is the same rule, not a separate one: both are
+        // "doesn't have exactly an `of` attribute and nothing else."
+        if (content !== undefined || !parsedAttrs.attrs['of']) {
           ctx.errors.add('bad-directive');
         }
         const targetId = parsedAttrs.attrs['of'] ?? '?';
+        if (parsedAttrs.attrs['of']) {
+          // SPEC.md §4 "Page references": `of` names an id in the body
+          // (unknown-id) -- checked once the whole body has rendered and
+          // every real id has had a chance to be seen (see the deferred
+          // pass in renderPmdBodyToHtml).
+          ctx.referencedIds.add(parsedAttrs.attrs['of']);
+        }
         return `${prefix}${stash(
           `<span class="pmd-page-badge" title="Page reference">[page: ${escapeHtml(targetId)}]</span>`,
         )}`;
@@ -706,9 +751,30 @@ export function renderPmdBodyToHtml(
   // SPEC.md §4 "Form": every entry of the form section names a field of
   // the body -- checked only now that the body render has collected every
   // real field/check/choice name that actually exists (ctx.fieldNames).
-  for (const formKey of formAnswers.keys()) {
-    if (!ctx.fieldNames.has(formKey)) {
+  // Also SPEC.md §4 "Form": "the value of a check is yes or no, and the
+  // value of a group of choices is the value of one of them" -- a form
+  // entry can name a real field and still hold a value that field could
+  // never produce (field itself has no value constraint; only check and
+  // choice do).
+  for (const [formKey, formValue] of formAnswers) {
+    const entry = ctx.fieldNames.get(formKey);
+    if (!entry) {
       ctx.errors.add('bad-form');
+    } else if (entry.kind === 'check' && formValue !== 'yes' && formValue !== 'no') {
+      ctx.errors.add('bad-form');
+    } else if (entry.kind === 'choice' && !entry.values?.has(formValue)) {
+      ctx.errors.add('bad-form');
+    }
+  }
+
+  // SPEC.md §4 "Internal links"/"Page references": every #id target and
+  // every page directive's `of` names an id in the body (unknown-id) --
+  // checked only now that the whole body has rendered and every real id
+  // has had a chance to be seen (a link, same as a reference definition,
+  // may point forward to something later in the document).
+  for (const id of ctx.referencedIds) {
+    if (!ctx.seenIds.has(id)) {
+      ctx.errors.add('unknown-id');
       break;
     }
   }
@@ -794,7 +860,20 @@ function renderTableDirective(
           return `<${tag}${spanAttrs(colSpan, rowSpan)}${flagAttr}>${renderInlines(cellText, assets, formAnswers, definitions, ctx)}</${tag}>`;
         })
         .join('');
-      return `<tr>${cellsHtml}</tr>`;
+      // SPEC.md §4 "Ids": a structured table row is one of the construct
+      // kinds an {#id} can attach to -- checked here the same way every
+      // other id-bearing construct is, since this row's own attrs went
+      // through table/parse.ts's own parsing, not formatHtmlAttrs.
+      let idAttr = '';
+      if (row.id) {
+        if (ctx.seenIds.has(row.id)) {
+          ctx.errors.add('duplicate-id');
+        } else {
+          ctx.seenIds.add(row.id);
+        }
+        idAttr = ` id="${escapeHtml(row.id)}"`;
+      }
+      return `<tr${idAttr}>${cellsHtml}</tr>`;
     })
     .join('');
 
