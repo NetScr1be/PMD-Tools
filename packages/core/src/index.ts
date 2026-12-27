@@ -105,3 +105,9 @@ export {
   type TableError,
   type TableErrorCode,
 } from './table/parse.js';
+
+export {
+  getBodyFormulaMismatches,
+  recalculateBodyText,
+  type BodyFormulaMismatch,
+} from './table/recalculate.js';

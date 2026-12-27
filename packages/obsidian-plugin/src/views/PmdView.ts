@@ -11,7 +11,9 @@ import { TextFileView, type WorkspaceLeaf } from 'obsidian';
 // never exists there; this path resolves without it).
 import {
   createLogger,
+  getBodyFormulaMismatches,
   parseDocument,
+  recalculateBodyText,
   serializeDocument,
   updateBodySection,
   updateFormSection,

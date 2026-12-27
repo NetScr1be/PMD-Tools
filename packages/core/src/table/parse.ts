@@ -19,6 +19,11 @@ export type TableErrorCode = 'bad-table' | 'bad-column' | 'bad-cell' | 'bad-form
 export interface TableError {
   readonly code: TableErrorCode;
   readonly message: string;
+  /** Present only for `wrong-value`: the 0-based row index and column name the mismatch is about. */
+  readonly rowIdx?: number;
+  readonly colName?: string;
+  /** Present only for `wrong-value`: the real value the formula gives, formatted exactly as it should appear in the cell (empty string means the cell should hold nothing). Added for PMD-Tools#22 (Recalculate) -- without this, a caller could only get the correct value back by re-parsing it out of `message`, which `render/markdown.ts` was already doing before this field existed. */
+  readonly expected?: string;
 }
 
 export interface ColumnSpec {
@@ -417,7 +422,13 @@ export function checkTableFormulas(table: ParsedTable): TableError[] {
       }
       if (evalResult.value === null) {
         if (cellText !== '') {
-          errors.push({ code: 'wrong-value', message: `Row ${rowIdx + 1}, column "${col.name}": formula has no value, so the cell must be empty.` });
+          errors.push({
+            code: 'wrong-value',
+            message: `Row ${rowIdx + 1}, column "${col.name}": formula has no value, so the cell must be empty.`,
+            rowIdx,
+            colName: col.name,
+            expected: '',
+          });
         }
         return;
       }
@@ -430,6 +441,9 @@ export function checkTableFormulas(table: ParsedTable): TableError[] {
         errors.push({
           code: 'wrong-value',
           message: `Row ${rowIdx + 1}, column "${col.name}": cell holds "${cellText}" but its formula gives "${expected}".`,
+          rowIdx,
+          colName: col.name,
+          expected,
         });
       }
     });
