@@ -58,7 +58,9 @@ export {
   buildShadowPreviewContent,
   escapeHtml,
   preparePreviewStylesheet,
+  getBodyProblems,
   renderPmdBodyToHtml,
+  type BodyProblem,
   sanitizeHtmlFragment,
 } from './render/markdown.js';
 

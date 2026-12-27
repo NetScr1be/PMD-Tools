@@ -8,18 +8,13 @@
  * mismatch at all" and "rewrite exactly the wrong cells, nothing else"
  * at the raw-text level, not just within a single already-open table.
  *
- * Deliberately narrower than `render/markdown.ts`'s own block scanner:
- * that one handles every container-directive kind generically, with
- * real nested-directive depth tracking. A `::: table` block's own
- * grammar (SPEC.md §3.5) never nests another `:::` directive inside it
- * -- only `:: column` lines, an optional pipe-table, and an optional
- * caption -- so a simpler first-`:::`-to-matching-`:::` scan is exact
- * for this one case, and doesn't require touching the general scanner
- * (a function several other directive kinds depend on) to get it.
+ * Finds only the `::: table` lines itself. Where each block ends is
+ * `findDirectiveEnd`'s answer, the renderer's own, so the two can't
+ * disagree about which lines a table holds.
  */
 
 import { Result } from '../ast/types.js';
-import { blockStartView, parseAttributes } from '../render/markdown.js';
+import { blockStartView, findDirectiveEnd, parseAttributes, ROW_ATTR_BLOCK_RE } from '../render/markdown.js';
 import { checkTableFormulas, parseTableDirective, resolveTableFormulas, type ResolvedFormulaCell } from './parse.js';
 
 interface TableBlock {
@@ -34,8 +29,7 @@ const TABLE_OPEN_RE = /^(:{3,})\s+table(?:\s+\{([^}]*)\})?\s*$/;
 const FENCE_OPEN_RE = /^(`{3,}|~{3,})/;
 
 /**
- * Finds every `::: table` block in `bodyText`, by line range -- see module
- * doc for why this doesn't reuse the general directive scanner. Skips over
+ * Finds every `::: table` block in `bodyText`, by line range. Skips over
  * fenced code blocks first, using the exact same fence rules
  * `render/markdown.ts`'s own renderer uses (`blockStartView`, then a
  * closing line of the same fence character repeated at least as many
@@ -64,23 +58,15 @@ function findTableBlocks(lines: readonly string[]): TableBlock[] {
       i += 1;
       continue;
     }
-    const markerLen = openMatch[1]!.length;
-    const closeRe = new RegExp(`^:{${markerLen},}\\s*$`);
-    const startLine = i;
-    const innerLines: string[] = [];
-    i += 1;
-    while (i < lines.length && !closeRe.test(lines[i] ?? '')) {
-      innerLines.push(lines[i] ?? '');
+    // A table with no closing line is no table to recalculate (the
+    // renderer reports it), but what comes after its opening line can be.
+    const endLine = findDirectiveEnd(lines, i);
+    if (endLine === null) {
       i += 1;
+      continue;
     }
-    // An unclosed table block is a real document problem (unclosed-fence's
-    // own sibling case), but not this function's job to flag -- the real
-    // renderer already does, and a recalculation pass over a block that
-    // never closed would have no real end to rewrite within anyway.
-    if (i >= lines.length) break;
-    const endLine = i;
-    blocks.push({ startLine, endLine, innerLines });
-    i += 1;
+    blocks.push({ startLine: i, endLine, innerLines: lines.slice(i + 1, endLine) });
+    i = endLine + 1;
   }
   return blocks;
 }
@@ -151,13 +137,8 @@ function findCellSpans(line: string): { readonly innerStart: number; readonly in
   // so the attribute block (whatever it holds, escapes and all) is simply
   // never touched -- it's outside `[innerStart, innerEnd)` entirely.
   let pipesEnd = trimmedEnd;
-  const lastPipe = core.lastIndexOf('|');
-  if (lastPipe !== -1 && lastPipe < core.length - 1) {
-    const trailing = core.slice(lastPipe + 1).trim();
-    if (trailing.startsWith('{') && trailing.endsWith('}')) {
-      pipesEnd = trimmedStart + lastPipe + 1;
-    }
-  }
+  const attrBlock = ROW_ATTR_BLOCK_RE.exec(core);
+  if (attrBlock) pipesEnd = trimmedStart + attrBlock.index + 1;
 
   let innerStart = trimmedStart;
   if (line[innerStart] === '|') innerStart += 1;

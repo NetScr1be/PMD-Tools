@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getBodyProblems, renderPmdBodyToHtml } from '../src/render/markdown.js';
 import { getBodyFormulaMismatches, recalculateBodyText } from '../src/table/recalculate.js';
 
 /** PMD-Tools#22's own reported fixture: voltage changed, current/power now stale. */
@@ -468,5 +469,115 @@ describe('getBodyFormulaMismatches / recalculateBodyText (PMD-Tools#22)', () => 
       expect(result.value).toContain('| 1 | 2 |');
       expect(getBodyFormulaMismatches(result.value)).toHaveLength(0);
     });
+  });
+});
+
+describe('#22 follow-up: rows and columns that do not line up', () => {
+  const invoice = (total: string): string =>
+    [
+      '::: table',
+      ':: column {name=item}',
+      ':: column {name=qty type=number}',
+      ':: column {name=price type=number decimals=2}',
+      ':: column {name=half type=number decimals=2 is="price / 2"}',
+      ':: column {name=net type=number decimals=2 is="qty * price"}',
+      '',
+      '| Item | Qty | Price | Half | Net |',
+      '|:--|--:|--:|--:|--:|',
+      '| Paper | 2 | 4.00 | 2.00 | 8.00 |',
+      '| Toner | 4 | 5.00 | 2.50 | 20.00 |',
+      total,
+      ':::',
+      '',
+    ].join('\n');
+  const table = (columns: string[], ...rest: string[]): string => ['::: table', ...columns, '', ...rest, ':::', ''].join('\n');
+  const untouched = (body: string): void => {
+    expect(getBodyFormulaMismatches(body)).toEqual([]);
+    expect(recalculateBodyText(body)).toEqual({ ok: true, value: body });
+  };
+
+  it('names the row with a missing cell, and nothing else, and offers no recalculation', () => {
+    const body = invoice('| Total | 6 | 15.00 | 26.00 | {name=total is="sum(above)" for=net}');
+    const html = renderPmdBodyToHtml(body);
+    expect(html).toContain('bad-table: Row 3 (&quot;Total&quot;) has 4 cells, but the table has 5 columns.');
+    expect(html).not.toContain('wrong-value');
+    expect(html).not.toContain('bad-cell');
+    untouched(body);
+  });
+
+  it('recalculates the same row once its cell is there', () => {
+    const result = recalculateBodyText(invoice('| Total | 6 | | | 26.00 | {name=total is="sum(above)" for=net}'));
+    expect(result.ok && result.value).toContain('| Total | 6 | | | 28.00 | {name=total');
+  });
+
+  it.each([
+    ['a row with an extra cell', table([], '| A | B |', '|--|--|', '| 1 | 2 | 3 |'), 'Row 1 (&quot;1&quot;) has 3 cells, but the table has 2 columns.'],
+    ['a header row with a missing cell', table([], '| A |', '|--|--|', '| 1 | 2 |'), 'Header row 1 (&quot;A&quot;) has 1 cell, but the table has 2 columns.'],
+    ['too few column lines', table([':: column {name=a}'], '| A | B |', '|--|--|', '| 1 | 2 |'), 'There is 1 column line, but the table has 2 columns.'],
+    ['a blank line between rows', table([], '| A |', '|--|', '| 1 |', '', '| 2 |'), 'cut off from the table by a blank line'],
+    ['two captions', table([], 'One.', '', '| A |', '|--|', '| 1 |', '', 'Two.'), 'A table has one caption'],
+    ['a formula on a header row', table([], '| A | {name=x}', '|--|', '| 1 |'), 'Header row 1 can&#39;t have &quot;name&quot;'],
+  ])('reports %s as bad-table', (_name, body, message) => {
+    const html = renderPmdBodyToHtml(body);
+    expect(html).toContain('bad-table: ');
+    expect(html).toContain(message);
+    untouched(body);
+  });
+
+  it('reports an id or an unknown attribute on a column line as bad-column', () => {
+    const html = renderPmdBodyToHtml(table([':: column {#x width=3}'], '| A |', '|--|', '| 1 |'));
+    expect(html.match(/bad-column: /g)).toHaveLength(2);
+  });
+
+  it('keeps a caption after a table that has no body rows', () => {
+    expect(renderPmdBodyToHtml(table([], '| A |', '|--|', '', 'Empty so far.'))).toContain('Empty so far.');
+  });
+
+  it('a formula that names a text column is bad-formula, and its cell is not emptied', () => {
+    const body = table([':: column {name=a}', ':: column {name=b type=number is="a * 2"}'], '| A | B |', '|--|--|', '| 3 | 6 |');
+    expect(renderPmdBodyToHtml(body)).toContain('bad-formula');
+    untouched(body);
+  });
+
+  it('checks and recalculates a formula column that has no name', () => {
+    const body = table([':: column {name=a type=number}', ':: column {type=number is="a * 2"}'], '| A | B |', '|--|--|', '| 3 | 5 |');
+    expect(renderPmdBodyToHtml(body)).toContain('data-pmd-wrong-value="true"');
+    const result = recalculateBodyText(body);
+    expect(result.ok && result.value).toContain('| 3 | 6 |');
+  });
+
+  it('does not count a pipe inside a quoted row attribute as a cell', () => {
+    const row = '| 3 | 5 | {.k note="a|b } c"}';
+    const result = recalculateBodyText(table([':: column {name=a type=number}', ':: column {name=b type=number is="a * 2"}'], '| A | B |', '|--|--|', row));
+    expect(result.ok && result.value).toContain('| 3 | 6 | {.k note="a|b } c"}');
+  });
+
+  it('gives the body line of each table error, and the opening line for one about the whole table', () => {
+    const body = ['Intro.', '', invoice('| Total | 6 | 15.00 | 26.00 |')].join('\n');
+    const lines = body.split('\n');
+    const at = (text: string): string[] => getBodyProblems(text).map((e) => `${e.code} ${text.split('\n')[e.line!]}`);
+    expect(getBodyProblems(body).map((e) => lines[e.line!])).toEqual(['| Total | 6 | 15.00 | 26.00 |']);
+    expect(at(invoice('| Total | 6 | 1.00 | 0.50 | 26.00 |'))).toEqual(['wrong-value | Total | 6 | 1.00 | 0.50 | 26.00 |']);
+    expect(at(table([':: column {name=a decimals=2}'], '| A |', '|--|', '| 1 |'))).toEqual(['bad-column :: column {name=a decimals=2}']);
+    expect(at(table([':: column {name=a type=number}'], '| A |', '|--|', '| x |'))).toEqual(['bad-cell | x |']);
+    expect(at(table([], '| A | B |', '|--|--|', '| 1 | 2 |', '| < | 2 |'))).toEqual(['bad-table | < | 2 |']);
+    expect(at(table([], 'No table here.'))).toEqual(['bad-table ::: table']);
+  });
+});
+
+describe('where a table ends (#22 follow-up)', () => {
+  const table = (open: string, close: string): string[] => [open, ':: column {name=a type=number}', ':: column {name=b type=number is="a * 2"}', '', '| A | B |', '|--:|--:|', '| 2 | 5 |', close];
+
+  it('recalculates a table that fewer colons close than open, and one with an indented closing line', () => {
+    for (const lines of [table(':::: table', ':::'), table('::: table', '  :::')]) {
+      const result = recalculateBodyText(lines.join('\n'));
+      expect(result.ok && result.value).toContain('| 2 | 4 |');
+    }
+  });
+
+  it('leaves a table with no closing line alone, and still fixes the next one', () => {
+    const open = table('::: table', '');
+    const result = recalculateBodyText([...open, ...table('::: table', ':::')].join('\n'));
+    expect(result.ok && result.value).toBe([...open, ...table('::: table', ':::')].join('\n').replace(/\| 2 \| 5 \|(?![\s\S]*\| 2 \| 5 \|)/, '| 2 | 4 |'));
   });
 });

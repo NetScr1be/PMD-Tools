@@ -201,7 +201,7 @@ export function evaluateFormula(node: FormulaNode, ctx: EvalContext): EvalResult
         rowIndex = idx;
       }
       if (!ctx.model.hasColumn(columnName)) {
-        return err(`Formula names a column "${columnName}" the table does not have.`);
+        return err(`Formula names "${columnName}", which is not a number column of the table.`);
       }
       return ok(ctx.model.getCellValue(columnName, rowIndex));
     }
