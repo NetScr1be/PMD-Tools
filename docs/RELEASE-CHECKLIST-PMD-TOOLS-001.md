@@ -21,6 +21,8 @@ A manual checklist for things the automated suite (`npm run verify:gates`, the o
      - **Opaque by design, not rendered/validated at all in Alpha:** `bad-layout.pmd`.
    - All 20 are exercised by real automated tests as of #20 (closed) -- the earlier claim here that none were tested is stale.
 
+6. **Try a beta on a real phone.** In GitHub: Actions -> "Publish Obsidian Plugin Beta" -> Run workflow, with the branch to test and a version such as `0.1.12-beta.1`. On the phone, install BRAT from Obsidian's community plugins, run "BRAT: Plugins: Add a beta plugin for testing", enter `NetScr1be/PMD-Tools` and pick the beta. When the full release is out, reinstall the plugin from the community directory: Obsidian does not offer 0.1.12 as an update to someone on 0.1.12-beta.1.
+
 ## Post-release (after the tag/release exists)
 
 1. **Release assets.** The GitHub release has exactly `main.js`, `manifest.json`, `styles.css` -- no `.sha256` clutter -- and a verified build-provenance attestation for `main.js`/`styles.css`.
