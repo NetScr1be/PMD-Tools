@@ -126,7 +126,7 @@ describe('PMD 0.1 table/column directive parsing & formula checking (SPEC.md §3
 
 describe('Column alignment (delimiter row colons)', () => {
   it('reads left/center/right/unmarked per column from the delimiter row', () => {
-    const lines = [':: column {name=item}', '| Item | Qty | Price | Note |', '|:--|--:|:--:|---|', '| a | 1 | 2 | x |'];
+    const lines = ['| Item | Qty | Price | Note |', '|:--|--:|:--:|---|', '| a | 1 | 2 | x |'];
     const parsed = parseTableDirective(lines);
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;

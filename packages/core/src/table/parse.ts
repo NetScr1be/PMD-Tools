@@ -12,6 +12,8 @@ import { isValidDateCell, isValidNumberCell, parseNumberCellExact } from './cell
 import { isTableDelimiterLine, parseAttributes, splitTableRow } from '../render/markdown.js';
 
 const COLUMN_NAME_RE = /^[a-z][a-z0-9_]*$/;
+/** SPEC.md §3.5: a column line "has no id and no other attribute" than these. */
+const COLUMN_ATTRS: readonly string[] = ['name', 'type', 'decimals', 'unit', 'is'];
 const ROW_NAME_RE = /^[a-z][a-z0-9_]*$/;
 
 export type TableErrorCode = 'bad-table' | 'bad-column' | 'bad-cell' | 'bad-formula' | 'wrong-value';
@@ -19,8 +21,12 @@ export type TableErrorCode = 'bad-table' | 'bad-column' | 'bad-cell' | 'bad-form
 export interface TableError {
   readonly code: TableErrorCode;
   readonly message: string;
+  /** 0-based index, within the lines `parseTableDirective` was given, of the line the error is on. Absent when it is about the table as a whole. */
+  readonly sourceLine?: number;
   /** Present only for `wrong-value`: the 0-based row index and column name the mismatch is about. */
   readonly rowIdx?: number;
+  /** Present only for `wrong-value`: the 0-based column index. Unlike `colName`, an unnamed column has one too. */
+  readonly colIdx?: number;
   readonly colName?: string;
   /** Present only for `wrong-value`: the real value the formula gives, formatted exactly as it should appear in the cell (empty string means the cell should hold nothing). Added for PMD-Tools#22 (Recalculate) -- without this, a caller could only get the correct value back by re-parsing it out of `message`, which `render/markdown.ts` was already doing before this field existed. */
   readonly expected?: string;
@@ -44,6 +50,10 @@ export interface TableDataRow {
   readonly id: string | null;
   /** 0-based index, within the `innerLines` `parseTableDirective` was given, of this row's own source line. PMD-Tools#22's Recalculate needs the row's real source line to rewrite a stale cell in place -- re-deriving it by re-guessing which raw lines are header/delimiter/body rows (as `table/recalculate.ts` used to) is a second, separately-maintained copy of this function's own row-classification rules, and the two had already drifted apart on a delimiter row made only of dashes. */
   readonly sourceLine: number;
+}
+
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? '' : 's'}`;
 }
 
 /** Where a joined place's real content actually lives, within the same block (header rows, or body rows) as the place itself. */
@@ -85,7 +95,7 @@ export interface ParsedTable {
  * that every owner's claimed places actually form a solid rectangle --
  * chain-following alone would happily accept an L-shape.
  */
-function resolveJoins(grid: readonly (readonly string[])[], errors: TableError[]): Map<string, JoinOwner> {
+function resolveJoins(grid: readonly (readonly string[])[], rowLines: readonly number[], errors: TableError[]): Map<string, JoinOwner> {
   const joins = new Map<string, JoinOwner>();
 
   for (let r = 0; r < grid.length; r += 1) {
@@ -96,13 +106,13 @@ function resolveJoins(grid: readonly (readonly string[])[], errors: TableError[]
 
       if (text === '<') {
         if (c === 0) {
-          errors.push({ code: 'bad-table', message: `Row ${r + 1}: "<" is never the first cell of a row.` });
+          errors.push({ code: 'bad-table', message: `Row ${r + 1}: "<" is never the first cell of a row.`, sourceLine: rowLines[r] });
           continue;
         }
         joins.set(`${r}:${c}`, joins.get(`${r}:${c - 1}`) ?? { ownerRow: r, ownerCol: c - 1 });
       } else {
         if (r === 0) {
-          errors.push({ code: 'bad-table', message: `Row ${r + 1}, column ${c + 1}: "^" is not valid in the first row.` });
+          errors.push({ code: 'bad-table', message: `Row ${r + 1}, column ${c + 1}: "^" is not valid in the first row.`, sourceLine: rowLines[r] });
           continue;
         }
         joins.set(`${r}:${c}`, joins.get(`${r - 1}:${c}`) ?? { ownerRow: r - 1, ownerCol: c });
@@ -133,7 +143,7 @@ function resolveJoins(grid: readonly (readonly string[])[], errors: TableError[]
     const minRow = Math.min(extent.minRow, ownerRow);
     const minCol = Math.min(extent.minCol, ownerCol);
     if (minRow !== ownerRow || minCol !== ownerCol) {
-      errors.push({ code: 'bad-table', message: `Row ${ownerRow + 1}, column ${ownerCol + 1}: its joined places do not make a rectangle with it in the first row and first column.` });
+      errors.push({ code: 'bad-table', message: `Row ${ownerRow + 1}, column ${ownerCol + 1}: its joined places do not make a rectangle with it in the first row and first column.`, sourceLine: rowLines[ownerRow] });
       continue;
     }
     for (let r = ownerRow; r <= extent.maxRow; r += 1) {
@@ -141,7 +151,7 @@ function resolveJoins(grid: readonly (readonly string[])[], errors: TableError[]
         const key = `${r}:${c}`;
         if (key === ownerKey) continue;
         if (!extent.places.has(key)) {
-          errors.push({ code: 'bad-table', message: `Row ${ownerRow + 1}, column ${ownerCol + 1}: its joined places do not make a solid rectangle.` });
+          errors.push({ code: 'bad-table', message: `Row ${ownerRow + 1}, column ${ownerCol + 1}: its joined places do not make a solid rectangle.`, sourceLine: rowLines[ownerRow] });
         }
       }
     }
@@ -196,6 +206,15 @@ export function parseTableDirective(
     const colMatch = /^::\s+column(?:\s+\{([^}]*)\})?\s*$/.exec(trimmed);
     if (!colMatch) break;
     const attrs = parseAttributes(colMatch[1] ?? '');
+    const errorsBefore = errors.length;
+    if (attrs.id) {
+      errors.push({ code: 'bad-column', message: `A column line can't have an id: "#${attrs.id}".` });
+    }
+    for (const key of Object.keys(attrs.attrs)) {
+      if (!COLUMN_ATTRS.includes(key)) {
+        errors.push({ code: 'bad-column', message: `A column line has no "${key}" attribute.` });
+      }
+    }
     // SPEC.md §3.5: "all optional" -- a column need not have a name at
     // all, it simply can't then be named by a formula.
     const rawName = attrs.attrs['name'];
@@ -236,6 +255,7 @@ export function parseTableDirective(
       errors.push({ code: 'bad-column', message: `Column "${name ?? '?'}" sets "is" but is not a number column.` });
     }
     columns.push({ name, type, decimals, unit, formula });
+    for (let e = errorsBefore; e < errors.length; e += 1) errors[e] = { ...errors[e]!, sourceLine: i };
     i += 1;
   }
 
@@ -254,9 +274,56 @@ export function parseTableDirective(
     return { ok: false, errors: [...errors, { code: 'bad-table', message: 'Table is missing its header delimiter row.' }] };
   }
 
+  // The table's lines are one unbroken run: a blank line or text between two
+  // of them ends the table, and what follows is a second one.
+  const lastTableLine = tableLineIdx[tableLineIdx.length - 1]!;
+  if (lastTableLine - firstTableLine + 1 !== tableLineIdx.length) {
+    errors.push({ code: 'bad-table', message: 'A table directive must hold exactly one table, with no blank line or text between its rows.' });
+    return { ok: false, errors };
+  }
+
+  // SPEC.md §3.1: "Every row has the same number of cells as the delimiter
+  // row." Checked before anything reads a cell: one missing cell shifts every
+  // cell after it into the wrong column, so any later error about that row
+  // would describe the side effect, not the cause (#22 follow-up: a total row
+  // with a missing cell only ever said `wrong-value`, and Recalculate had no
+  // cell to write to).
+  const columnCount = splitTableRow(remainingLines[delimiterIdx]!).cells.length;
+  const countErrors: TableError[] = [];
+  if (columns.length > 0 && columns.length !== columnCount) {
+    countErrors.push({
+      code: 'bad-table',
+      message: `There ${columns.length === 1 ? 'is 1 column line' : `are ${columns.length} column lines`}, but the table has ${plural(columnCount, 'column')}. Give every column a line, or none.`,
+    });
+  }
+  for (const j of tableLineIdx) {
+    if (j === delimiterIdx) continue;
+    const { cells } = splitTableRow(remainingLines[j]!);
+    if (cells.length === columnCount) continue;
+    const isHeader = j < delimiterIdx;
+    const rowNumber = isHeader ? j - firstTableLine + 1 : j - delimiterIdx;
+    const label = cells[0] ? ` ("${cells[0]}")` : '';
+    countErrors.push({
+      code: 'bad-table',
+      message: `${isHeader ? 'Header row' : 'Row'} ${rowNumber}${label} has ${plural(cells.length, 'cell')}, but the table has ${plural(columnCount, 'column')}.`,
+      sourceLine: i + j,
+    });
+  }
+  if (countErrors.length > 0) {
+    return { ok: false, errors: [...errors, ...countErrors] };
+  }
+
   const headerLineIdx = tableLineIdx.filter((j) => j < delimiterIdx);
+  for (const j of headerLineIdx) {
+    const { attrs } = splitTableRow(remainingLines[j]!).rowAttrs;
+    for (const key of ['name', 'is', 'for']) {
+      if (attrs[key] !== undefined) {
+        errors.push({ code: 'bad-table', message: `Header row ${j - firstTableLine + 1} can't have "${key}": only the rows below the delimiter row can.`, sourceLine: i + j });
+      }
+    }
+  }
   const headerRows = headerLineIdx.map((j) => splitTableRow(remainingLines[j]!).cells);
-  const headerJoins = resolveJoins(headerRows, errors);
+  const headerJoins = resolveJoins(headerRows, headerLineIdx.map((j) => i + j), errors);
 
   // Real bug found 2026-12-27: `isTableDelimiterLine` only ever located the
   // delimiter row -- nothing read the alignment colons (`:--`/`--:`/`:-:`)
@@ -285,6 +352,7 @@ export function parseTableDirective(
   });
   const bodyJoins = resolveJoins(
     rows.map((r) => r.cells),
+    rows.map((r) => r.sourceLine),
     errors,
   );
 
@@ -304,10 +372,22 @@ export function parseTableDirective(
   }
 
   // Caption: one paragraph, before the table or after it (outside the table-line range).
-  const captionLines = remainingLines
-    .filter((_l, j) => j < firstTableLine || j > bodyRowLines[bodyRowLines.length - 1]!)
-    .map((l) => l.trim())
-    .filter((l) => l !== '');
+  const captionLines: string[] = [];
+  let captionParagraphs = 0;
+  let inParagraph = false;
+  remainingLines.forEach((l, j) => {
+    const text = j >= firstTableLine && j <= lastTableLine ? '' : l.trim();
+    if (text === '') {
+      inParagraph = false;
+      return;
+    }
+    if (!inParagraph) captionParagraphs += 1;
+    inParagraph = true;
+    captionLines.push(text);
+  });
+  if (captionParagraphs > 1) {
+    errors.push({ code: 'bad-table', message: 'A table has one caption: one paragraph, before the table or after it.' });
+  }
   const caption = captionLines.length > 0 ? captionLines.join(' ') : null;
 
   // 3. Row-name validity: no two rows share a name; no row has a column's name.
@@ -315,11 +395,11 @@ export function parseTableDirective(
   for (const row of rows) {
     if (row.name === null) continue;
     if (!ROW_NAME_RE.test(row.name)) {
-      errors.push({ code: 'bad-table', message: `Row name "${row.name}" is invalid (must match [a-z][a-z0-9_]*).` });
+      errors.push({ code: 'bad-table', message: `Row name "${row.name}" is invalid (must match [a-z][a-z0-9_]*).`, sourceLine: row.sourceLine });
     } else if (seenColumnNames.has(row.name)) {
-      errors.push({ code: 'bad-table', message: `Row name "${row.name}" collides with a column name.` });
+      errors.push({ code: 'bad-table', message: `Row name "${row.name}" collides with a column name.`, sourceLine: row.sourceLine });
     } else if (seenRowNames.has(row.name)) {
-      errors.push({ code: 'bad-table', message: `Duplicate row name "${row.name}".` });
+      errors.push({ code: 'bad-table', message: `Duplicate row name "${row.name}".`, sourceLine: row.sourceLine });
     } else {
       seenRowNames.add(row.name);
     }
@@ -327,27 +407,27 @@ export function parseTableDirective(
   rows.forEach((row, rowIdx) => {
     if (row.formula === null && row.for === null) return;
     if (columns.length === 0) {
-      errors.push({ code: 'bad-formula', message: 'A row has a formula only in a table directive with column lines.' });
+      errors.push({ code: 'bad-formula', message: 'A row has a formula only in a table directive with column lines.', sourceLine: row.sourceLine });
       return;
     }
     if (row.formula === null || row.for === null) {
-      errors.push({ code: 'bad-formula', message: `Row ${rowIdx + 1}: "is" and "for" must be given together.` });
+      errors.push({ code: 'bad-formula', message: `Row ${rowIdx + 1}: "is" and "for" must be given together.`, sourceLine: row.sourceLine });
       return;
     }
     const seenForNames = new Set<string>();
     for (const forName of row.for) {
       if (seenForNames.has(forName)) {
-        errors.push({ code: 'bad-formula', message: `Row ${rowIdx + 1}: "for" names "${forName}" more than once.` });
+        errors.push({ code: 'bad-formula', message: `Row ${rowIdx + 1}: "for" names "${forName}" more than once.`, sourceLine: row.sourceLine });
         continue;
       }
       seenForNames.add(forName);
       const colIdx = columns.findIndex((c) => c.name === forName);
       if (colIdx === -1 || columns[colIdx]!.type !== 'number') {
-        errors.push({ code: 'bad-formula', message: `Row ${rowIdx + 1}: "for" names "${forName}", which is not a number column.` });
+        errors.push({ code: 'bad-formula', message: `Row ${rowIdx + 1}: "for" names "${forName}", which is not a number column.`, sourceLine: row.sourceLine });
         continue;
       }
       if (bodyJoins.has(`${rowIdx}:${colIdx}`)) {
-        errors.push({ code: 'bad-formula', message: `Row ${rowIdx + 1}: "for" names "${forName}", whose cell in this row is joined to another.` });
+        errors.push({ code: 'bad-formula', message: `Row ${rowIdx + 1}: "for" names "${forName}", whose cell in this row is joined to another.`, sourceLine: row.sourceLine });
       }
     }
   });
@@ -362,7 +442,7 @@ export function parseTableDirective(
         const valid =
           col.type === 'number' ? isValidNumberCell(cell, col.decimals) : col.type === 'date' ? isValidDateCell(cell) : true;
         if (!valid) {
-          errors.push({ code: 'bad-cell', message: `Row ${rowIdx + 1}, column "${col.name ?? colIdx + 1}": "${cell}" is not a valid ${col.type} cell.` });
+          errors.push({ code: 'bad-cell', message: `Row ${rowIdx + 1}, column "${col.name ?? colIdx + 1}": "${cell}" is not a valid ${col.type} cell.`, sourceLine: row.sourceLine });
         }
       });
     });
@@ -387,7 +467,13 @@ function buildModel(table: ParsedTable): FormulaTableModel {
   });
 
   return {
-    hasColumn: (name) => colIndexByName.has(name),
+    // SPEC.md §3.5: a cell a formula names "must be in a number column". A
+    // text column counted as one the table has, but with no value, so
+    // Recalculate emptied the formula's cell.
+    hasColumn: (name) => {
+      const idx = colIndexByName.get(name);
+      return idx !== undefined && table.columns[idx]!.type === 'number';
+    },
     getRowIndexByName: (name) => rowIndexByName.get(name) ?? null,
     rowCount: table.rows.length,
     rowsWithOwnFormula,
@@ -446,11 +532,12 @@ export function checkTableFormulas(table: ParsedTable): TableError[] {
   const model = buildModel(table);
 
   for (const cell of listFormulaCells(table)) {
+    const sourceLine = table.rows[cell.rowIdx]?.sourceLine;
     const cellText = table.rows[cell.rowIdx]?.cells[cell.colIdx] ?? '';
     const label = cell.colName !== null ? `column "${cell.colName}"` : `column ${cell.colIdx + 1}`;
     const parsed = parseFormula(cell.formulaSource);
     if (!parsed.ok) {
-      errors.push({ code: 'bad-formula', message: `Row ${cell.rowIdx + 1}, ${label}: formula "${cell.formulaSource}" ${parsed.reason}` });
+      errors.push({ code: 'bad-formula', message: `Row ${cell.rowIdx + 1}, ${label}: formula "${cell.formulaSource}" ${parsed.reason}`, sourceLine });
       continue;
     }
     const evalResult = evaluateFormula(parsed.value, {
@@ -460,7 +547,7 @@ export function checkTableFormulas(table: ParsedTable): TableError[] {
       checkedRow: cell.rowIdx,
     });
     if (!evalResult.ok) {
-      errors.push({ code: 'bad-formula', message: `Row ${cell.rowIdx + 1}, ${label}: ${evalResult.reason}` });
+      errors.push({ code: 'bad-formula', message: `Row ${cell.rowIdx + 1}, ${label}: ${evalResult.reason}`, sourceLine });
       continue;
     }
     if (evalResult.value === null) {
@@ -468,7 +555,9 @@ export function checkTableFormulas(table: ParsedTable): TableError[] {
         errors.push({
           code: 'wrong-value',
           message: `Row ${cell.rowIdx + 1}, ${label}: formula has no value, so the cell must be empty.`,
+          sourceLine,
           rowIdx: cell.rowIdx,
+          colIdx: cell.colIdx,
           colName: cell.colName ?? undefined,
           expected: '',
         });
@@ -477,14 +566,16 @@ export function checkTableFormulas(table: ParsedTable): TableError[] {
     }
     const expected = formatFixed(evalResult.value, cell.decimals);
     if (expected === null) {
-      errors.push({ code: 'bad-formula', message: `Row ${cell.rowIdx + 1}, ${label}: formula's value exceeds the formula bound.` });
+      errors.push({ code: 'bad-formula', message: `Row ${cell.rowIdx + 1}, ${label}: formula's value exceeds the formula bound.`, sourceLine });
       continue;
     }
     if (expected !== cellText) {
       errors.push({
         code: 'wrong-value',
         message: `Row ${cell.rowIdx + 1}, ${label}: cell holds "${cellText}" but its formula gives "${expected}".`,
+        sourceLine,
         rowIdx: cell.rowIdx,
+        colIdx: cell.colIdx,
         colName: cell.colName ?? undefined,
         expected,
       });

@@ -752,19 +752,23 @@ function splitTrailingAttributes(line: string): { text: string; attrs: ParsedAtt
 }
 
 /**
+ * The attribute block that may end a table row, from the pipe before it. A
+ * quoted value may itself hold a pipe or a brace, so the row's last pipe is
+ * not always the one before the block.
+ */
+export const ROW_ATTR_BLOCK_RE = /\|\s*(\{(?:"(?:\\.|[^"\\])*"|[^"{}])*\})$/;
+
+/**
  * Splits a PMD pipe table row into trimmed cell contents while respecting `\|` escapes.
  */
 export function splitTableRow(line: string): { cells: string[]; rowAttrs: ParsedAttributes } {
   let working = line.trim();
   let rowAttrs: ParsedAttributes = { classes: [], attrs: {} };
 
-  const lastPipe = working.lastIndexOf('|');
-  if (lastPipe !== -1 && lastPipe < working.length - 1) {
-    const trailing = working.slice(lastPipe + 1).trim();
-    if (trailing.startsWith('{') && trailing.endsWith('}')) {
-      rowAttrs = parseAttributes(trailing.slice(1, -1));
-      working = working.slice(0, lastPipe + 1);
-    }
+  const attrBlock = ROW_ATTR_BLOCK_RE.exec(working);
+  if (attrBlock) {
+    rowAttrs = parseAttributes(attrBlock[1]!.slice(1, -1));
+    working = working.slice(0, attrBlock.index + 1);
   }
 
   if (working.startsWith('|')) {
@@ -907,8 +911,8 @@ function renderTableDirective(
   const formulaErrors = checkTableFormulas(table);
   const wrongValueByCell = new Map<string, string>();
   for (const e of formulaErrors) {
-    if (e.code !== 'wrong-value' || e.rowIdx === undefined || e.colName === undefined) continue;
-    wrongValueByCell.set(`${e.rowIdx + 1}:${e.colName}`, e.message);
+    if (e.code !== 'wrong-value' || e.rowIdx === undefined || e.colIdx === undefined) continue;
+    wrongValueByCell.set(`${e.rowIdx}:${e.colIdx}`, e.message);
   }
 
   const headerHtml =
@@ -928,7 +932,6 @@ function renderTableDirective(
           .join('')}</thead>`
       : '';
 
-  const colNames = table.columns.map((c) => c.name);
   const bodyHtml = table.rows
     .map((row, rowIdx) => {
       const cellsHtml = row.cells
@@ -936,9 +939,7 @@ function renderTableDirective(
           if (table.bodyJoins.has(`${rowIdx}:${colIdx}`)) return '';
           const colSpan = colSpanOf(table.bodyJoins, rowIdx, colIdx);
           const rowSpan = rowSpanOf(table.bodyJoins, rowIdx, colIdx);
-          const colName = colNames[colIdx];
-          const flaggedKey = colName ? `${rowIdx + 1}:${colName}` : null;
-          const flagged = flaggedKey ? wrongValueByCell.get(flaggedKey) : undefined;
+          const flagged = wrongValueByCell.get(`${rowIdx}:${colIdx}`);
           const flagAttr = flagged ? ` data-pmd-wrong-value="true" title="${escapeHtml(flagged)}"` : '';
           const isRowHeader = colIdx < table.headerColumns;
           const tag = isRowHeader ? 'th' : 'td';
@@ -1477,6 +1478,38 @@ function stripAtRuleBlocks(css: string, atRule: string): string {
   return out;
 }
 
+/**
+ * Marks what is not valid in red. Kept apart from the base styles because it
+ * goes after the document's own stylesheet, which must not be able to make an
+ * error look like ordinary text by accident. It sets both text and background,
+ * so it stays readable whatever colours the document uses.
+ */
+const VALIDATION_CSS = `
+  .pmd-preview-root ul.pmd-table-errors,
+  .pmd-preview-root ul.pmd-body-errors {
+    margin: 0.75rem 0;
+    padding: 0.5rem 0.75rem 0.5rem 1.75rem;
+    border: 1px solid #b3261e;
+    border-left-width: 4px;
+    border-radius: 4px;
+    background: #fdecea;
+    color: #8c1d18;
+    font-size: 0.9rem;
+    overflow-wrap: anywhere;
+  }
+  .pmd-preview-root ul.pmd-table-errors li,
+  .pmd-preview-root ul.pmd-body-errors li {
+    color: inherit;
+  }
+  .pmd-preview-root td[data-pmd-wrong-value],
+  .pmd-preview-root th[data-pmd-wrong-value] {
+    background: #fdecea;
+    color: #8c1d18;
+    outline: 2px solid #b3261e;
+    outline-offset: -2px;
+  }
+`;
+
 const BASE_SHADOW_PREVIEW_CSS = `
 :host {
   all: initial;
@@ -1630,6 +1663,7 @@ export function buildShadowPreviewContent(
 
   const html = [
     `<style>${BASE_SHADOW_PREVIEW_CSS}\n${previewCss}</style>`,
+    `<style>${VALIDATION_CSS}</style>`,
     '<div class="pmd-preview-root">',
     pillsHtml ? `<div class="pmd-preview-pills">${pillsHtml}</div>` : '',
     metaEntries.length > 0

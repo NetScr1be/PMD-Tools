@@ -19,8 +19,8 @@
  */
 
 import { Result } from '../ast/types.js';
-import { blockStartView, parseAttributes } from '../render/markdown.js';
-import { checkTableFormulas, parseTableDirective, resolveTableFormulas, type ResolvedFormulaCell } from './parse.js';
+import { blockStartView, parseAttributes, ROW_ATTR_BLOCK_RE } from '../render/markdown.js';
+import { checkTableFormulas, parseTableDirective, resolveTableFormulas, type ResolvedFormulaCell, type TableErrorCode } from './parse.js';
 
 interface TableBlock {
   /** 0-based index into `bodyText`'s own lines of the block's `::: table {...}` opening line. */
@@ -103,6 +103,29 @@ function resolveBlockMismatches(openLine: string, innerLines: readonly string[])
     .map((c) => ({ ...c, sourceLine: parsed.value.rows[c.rowIdx]!.sourceLine }));
 }
 
+export interface BodyTableError {
+  /** 0-based index of a line of the body text. An error about a table as a whole is on the line that opens it. */
+  readonly line: number;
+  readonly code: TableErrorCode;
+  readonly message: string;
+}
+
+/** Every error of every `::: table` block in `bodyText`, with the line it is on, so an editor can mark it. */
+export function getBodyTableErrors(bodyText: string): BodyTableError[] {
+  const lines = bodyText.split('\n');
+  return findTableBlocks(lines).flatMap((block) => {
+    const openMatch = TABLE_OPEN_RE.exec(lines[block.startLine] ?? '');
+    const directiveAttrs = openMatch?.[2] ? parseAttributes(openMatch[2]).attrs : {};
+    const parsed = parseTableDirective(block.innerLines, directiveAttrs);
+    const errors = parsed.ok ? checkTableFormulas(parsed.value) : parsed.errors;
+    return errors.map(({ code, message, sourceLine }) => ({
+      line: sourceLine === undefined ? block.startLine : block.startLine + 1 + sourceLine,
+      code,
+      message,
+    }));
+  });
+}
+
 export interface BodyFormulaMismatch {
   readonly blockIndex: number;
   readonly rowIdx: number;
@@ -151,13 +174,8 @@ function findCellSpans(line: string): { readonly innerStart: number; readonly in
   // so the attribute block (whatever it holds, escapes and all) is simply
   // never touched -- it's outside `[innerStart, innerEnd)` entirely.
   let pipesEnd = trimmedEnd;
-  const lastPipe = core.lastIndexOf('|');
-  if (lastPipe !== -1 && lastPipe < core.length - 1) {
-    const trailing = core.slice(lastPipe + 1).trim();
-    if (trailing.startsWith('{') && trailing.endsWith('}')) {
-      pipesEnd = trimmedStart + lastPipe + 1;
-    }
-  }
+  const attrBlock = ROW_ATTR_BLOCK_RE.exec(core);
+  if (attrBlock) pipesEnd = trimmedStart + attrBlock.index + 1;
 
   let innerStart = trimmedStart;
   if (line[innerStart] === '|') innerStart += 1;

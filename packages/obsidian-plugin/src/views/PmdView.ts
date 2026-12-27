@@ -12,6 +12,7 @@ import { Notice, TextFileView, type WorkspaceLeaf } from 'obsidian';
 import {
   createLogger,
   getBodyFormulaMismatches,
+  getBodyTableErrors,
   parseDocument,
   recalculateBodyText,
   serializeDocument,
@@ -222,7 +223,10 @@ export class PmdView extends TextFileView {
       const bodySection = this.parsedDoc.sections.find((s) => s.kind === 'body');
       const bodyText = typeof bodySection?.parsedData === 'string' ? bodySection.parsedData : '';
       const mismatches = getBodyFormulaMismatches(bodyText);
-      if (mismatches.length > 0) {
+      // Never offer a Recalculate that can't change anything. A circular
+      // formula still gets the button: pressing it explains the problem.
+      const recalculated = mismatches.length > 0 ? recalculateBodyText(bodyText) : null;
+      if (recalculated && (!recalculated.ok || recalculated.value !== bodyText)) {
         // Deliberately no count and no cell name here: `mismatches` is only
         // ever a single-pass check (see `getBodyFormulaMismatches`'s own
         // doc comment) -- a dependency chain means more cells will change
@@ -401,6 +405,6 @@ export class PmdView extends TextFileView {
         // unescaped "%PMD:" line looked like edits randomly reverting).
         bodyErrorEl.setText(`Not saved: ${res.error.message}`);
       }
-    });
+    }, undefined, getBodyTableErrors);
   }
 }
