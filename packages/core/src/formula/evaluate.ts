@@ -171,9 +171,13 @@ export function evaluateFormula(node: FormulaNode, ctx: EvalContext): EvalResult
       const right = evaluateFormula(node.right, ctx);
       if (!right.ok) return right;
       if (left.value === null || right.value === null) return ok(null);
+      // SPEC.md §3.5: dividing by zero has no value; exceeding the bound is
+      // bad-formula. divide() signals {ok:false} for both, so division by
+      // zero must be checked here before the bound-overflow case below.
+      if (node.op === '/' && right.value.num === 0n) return ok(null);
       const fn = node.op === '+' ? add : node.op === '-' ? subtract : node.op === '*' ? multiply : divide;
       const result = fn(left.value, right.value);
-      return result.ok ? ok(result.value) : ok(null); // divide-by-zero or out-of-bound both yield "no value" here; divide() itself distinguishes div-by-zero, bound overflow is checked next.
+      return result.ok ? ok(result.value) : err('Intermediate value exceeds the formula bound.');
     }
 
     case 'cell': {

@@ -36,7 +36,15 @@ function formatFormSection(answers: Readonly<Record<string, string>>): Result<st
   const lines: string[] = ['%PMD:form'];
   for (const [name, rawValue] of Object.entries(answers)) {
     const value = rawValue.trim();
-    if (!META_KEY_RE.test(name) || value.length === 0 || value.includes('\n') || value.includes('\r')) {
+    if (!META_KEY_RE.test(name)) {
+      return Result.Err({ code: 'BAD_FORM', message: `Invalid form entry for name "${name}".` });
+    }
+    // SPEC.md §2.3: "A field with no entry is empty." Clearing a field
+    // removes its entry rather than writing an empty value or erroring.
+    if (value.length === 0) {
+      continue;
+    }
+    if (value.includes('\n') || value.includes('\r')) {
       return Result.Err({ code: 'BAD_FORM', message: `Invalid form entry for name "${name}".` });
     }
     lines.push(`${name}: ${value}`);
@@ -180,7 +188,13 @@ export function updateFormSection(
 
   const trimmedAnswers: Record<string, string> = {};
   for (const [name, value] of Object.entries(answers)) {
-    trimmedAnswers[name] = value.trim();
+    const trimmed = value.trim();
+    // A cleared field has no entry at all (SPEC.md §2.3), so it is dropped
+    // from parsedData the same way it is dropped from the serialized lines.
+    if (trimmed.length === 0) {
+      continue;
+    }
+    trimmedAnswers[name] = trimmed;
   }
 
   const hasFormSection = document.sections.some((section) => section.kind === 'form');

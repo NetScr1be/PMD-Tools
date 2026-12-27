@@ -40,6 +40,19 @@ describe('getBodyFormulaMismatches / recalculateBodyText (PMD-Tools#22)', () => 
     expect(result).toEqual({ ok: true, value: body });
   });
 
+  it('recalculates a column formula on an unnamed column too (real bug: listFormulaCells skipped unnamed columns, so Recalculate never fixed them)', () => {
+    const body = '::: table\n:: column {name=qty type=number decimals=0}\n:: column {type=number decimals=2 is="qty * 2"}\n\n| Qty | Double |\n|--:|--:|\n| 3 | 7.00 |\n:::\n';
+    const mismatches = getBodyFormulaMismatches(body);
+    expect(mismatches).toHaveLength(1);
+    expect(mismatches[0]!.colName).toBeNull();
+
+    const result = recalculateBodyText(body);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value).toContain('| 3 | 6.00 |');
+    expect(getBodyFormulaMismatches(result.value)).toHaveLength(0);
+  });
+
   it('a table with every value already correct has no mismatches and is returned unchanged', () => {
     const body = '::: table\n:: column {name=a type=number decimals=0}\n:: column {name=b type=number decimals=0 is="a + 1"}\n\n| A | B |\n|--:|--:|\n| 1 | 2 |\n:::\n';
     expect(getBodyFormulaMismatches(body)).toHaveLength(0);

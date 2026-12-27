@@ -64,3 +64,59 @@ describe('Gate G-04: Shadow DOM Isolation', () => {
     expect(shadow.innerHTML).not.toContain('<script>');
   });
 });
+
+describe('onFieldChange: wiring real :field/:check/:choice inputs back out (real bug: Preview.ts read dataset.fieldName/fieldValue, but core writes data-pmd-field-name/data-pmd-field-value, so every edit was silently dropped)', () => {
+  it('fires onFieldChange with the right (name, value) for a field, a check, and a choice', () => {
+    const raw = [
+      '%PMD-0.1',
+      '%PMD:meta',
+      'title: Field Change Test',
+      '%PMD:body',
+      'Name: :field{name=full-name}',
+      '',
+      ':check{name=terms} I accept.',
+      '',
+      'Size: :choice{name=size value=s} small :choice{name=size value=l} large',
+      '%PMD:end',
+      '',
+    ].join('\n');
+
+    const parsed = parseDocument(raw);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    // jsdom (29.x) supports real Shadow DOM, so a real element can be used
+    // here instead of the FakeElement/FakeShadowRoot pair above -- those
+    // discard the actual DOM nodes into an innerHTML string, which would
+    // make querySelectorAll below see nothing.
+    const host = document.createElement('div');
+    const changes: Array<[string, string]> = [];
+    const shadow = renderPmdShadowPreview(host, {
+      document: parsed.value,
+      warnings: [],
+      onFieldChange: (name, value) => changes.push([name, value]),
+    });
+
+    const fieldInput = shadow.querySelector<HTMLInputElement>('input[type="text"].pmd-field')!;
+    expect(fieldInput.dataset.pmdFieldName).toBe('full-name');
+    fieldInput.value = 'Ada Lovelace';
+    fieldInput.dispatchEvent(new Event('input'));
+
+    const checkInput = shadow.querySelector<HTMLInputElement>('input[type="checkbox"].pmd-field')!;
+    expect(checkInput.dataset.pmdFieldName).toBe('terms');
+    checkInput.checked = true;
+    checkInput.dispatchEvent(new Event('change'));
+
+    const choiceInput = shadow.querySelector<HTMLInputElement>('input[type="radio"][value="l"].pmd-field')!;
+    expect(choiceInput.dataset.pmdFieldName).toBe('size');
+    expect(choiceInput.dataset.pmdFieldValue).toBe('l');
+    choiceInput.checked = true;
+    choiceInput.dispatchEvent(new Event('change'));
+
+    expect(changes).toEqual([
+      ['full-name', 'Ada Lovelace'],
+      ['terms', 'yes'],
+      ['size', 'l'],
+    ]);
+  });
+});

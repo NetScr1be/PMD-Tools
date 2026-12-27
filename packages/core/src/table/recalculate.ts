@@ -106,7 +106,8 @@ function resolveBlockMismatches(openLine: string, innerLines: readonly string[])
 export interface BodyFormulaMismatch {
   readonly blockIndex: number;
   readonly rowIdx: number;
-  readonly colName: string;
+  /** Null for an unnamed column's own formula -- it can still be mismatched (SPEC.md §3.5: column attributes, `name` included, are all optional). */
+  readonly colName: string | null;
 }
 
 /**
@@ -133,7 +134,7 @@ export function getBodyFormulaMismatches(bodyText: string): BodyFormulaMismatch[
     if (!parsed.ok) return;
     for (const error of checkTableFormulas(parsed.value)) {
       if (error.code === 'wrong-value') {
-        mismatches.push({ blockIndex, rowIdx: error.rowIdx!, colName: error.colName! });
+        mismatches.push({ blockIndex, rowIdx: error.rowIdx!, colName: error.colName ?? null });
       }
     }
   });
