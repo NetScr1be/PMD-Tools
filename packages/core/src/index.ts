@@ -110,4 +110,5 @@ export {
   getBodyFormulaMismatches,
   recalculateBodyText,
   type BodyFormulaMismatch,
+  type RecalculateError,
 } from './table/recalculate.js';

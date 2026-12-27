@@ -219,6 +219,20 @@ export class PmdView extends TextFileView {
     }
 
     if (this.mode === 'preview') {
+      const bodySection = this.parsedDoc.sections.find((s) => s.kind === 'body');
+      const bodyText = typeof bodySection?.parsedData === 'string' ? bodySection.parsedData : '';
+      const mismatches = getBodyFormulaMismatches(bodyText);
+      if (mismatches.length > 0) {
+        const banner = root.createDiv({ cls: 'pmd-recalculate-banner' });
+        banner.createEl('span', {
+          text: mismatches.length === 1
+            ? 'A table formula value is stale.'
+            : `${mismatches.length} table formula values are stale.`,
+        });
+        const btn = banner.createEl('button', { text: 'Recalculate' });
+        btn.addEventListener('click', () => this.recalculateFormulas());
+      }
+
       const host = root.createDiv({ cls: 'pmd-preview-host' });
       renderPmdShadowPreview(host, {
         document: this.parsedDoc,
@@ -257,6 +271,37 @@ export class PmdView extends TextFileView {
       void this.commitDocumentTransition(res.value.document, res.value.warnings);
     } else {
       this.logger.error(`Form field commit rejected: ${res.error.code}`);
+    }
+  }
+
+  /**
+   * Rewrites every stale table-formula cell in `%PMD:body` to the value its
+   * own formula gives (PMD-Tools#22). Unlike `commitFieldChange`, the
+   * Preview pane has no live binding for table cells to update on its own
+   * once the document changes underneath it, so this re-renders the whole
+   * view afterward -- the only way the fixed values actually show up.
+   */
+  private recalculateFormulas(): void {
+    if (!this.parsedDoc) return;
+    const bodySection = this.parsedDoc.sections.find((s) => s.kind === 'body');
+    const bodyText = typeof bodySection?.parsedData === 'string' ? bodySection.parsedData : '';
+    const recalculated = recalculateBodyText(bodyText);
+    if (!recalculated.ok) {
+      // A genuine circular formula reference -- nothing was changed (by
+      // `recalculateBodyText`'s own contract). Surface it rather than
+      // silently doing nothing, so a stuck banner isn't a mystery.
+      this.logger.error(`Recalculate failed: ${recalculated.error.message}`);
+      return;
+    }
+    if (recalculated.value === bodyText) return;
+
+    const res = updateBodySection(this.parsedDoc, recalculated.value);
+    if (res.ok) {
+      void this.commitDocumentTransition(res.value.document, res.value.warnings).then(() => {
+        this.renderView();
+      });
+    } else {
+      this.logger.error(`Recalculate commit rejected: ${res.error.code}`);
     }
   }
 
