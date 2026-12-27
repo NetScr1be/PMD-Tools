@@ -5,13 +5,15 @@
  * Author Mode (default), Basic Layout Preview Mode, and Raw Container Mode.
  */
 
-import { TextFileView, type WorkspaceLeaf } from 'obsidian';
+import { Notice, TextFileView, type WorkspaceLeaf } from 'obsidian';
 // Relative import -- see main.ts for why (Obsidian's reviewer lints raw
 // source without `npm install`, so the '@pmd-tools/core' workspace symlink
 // never exists there; this path resolves without it).
 import {
   createLogger,
+  getBodyFormulaMismatches,
   parseDocument,
+  recalculateBodyText,
   serializeDocument,
   updateBodySection,
   updateFormSection,
@@ -217,6 +219,23 @@ export class PmdView extends TextFileView {
     }
 
     if (this.mode === 'preview') {
+      const bodySection = this.parsedDoc.sections.find((s) => s.kind === 'body');
+      const bodyText = typeof bodySection?.parsedData === 'string' ? bodySection.parsedData : '';
+      const mismatches = getBodyFormulaMismatches(bodyText);
+      if (mismatches.length > 0) {
+        // Deliberately no count and no cell name here: `mismatches` is only
+        // ever a single-pass check (see `getBodyFormulaMismatches`'s own
+        // doc comment) -- a dependency chain means more cells will change
+        // than this list says, so naming "1 value" or a specific cell
+        // would be a real, visible lie once Recalculate actually runs.
+        const banner = root.createDiv({ cls: 'pmd-recalculate-banner' });
+        banner.createEl('span', { text: 'Some calculated values in this document are out of date.' });
+        const actions = banner.createDiv({ cls: 'pmd-recalculate-actions' });
+        const btn = actions.createEl('button', { text: 'Recalculate' });
+        btn.addEventListener('click', () => this.recalculateFormulas());
+        actions.createEl('span', { cls: 'pmd-recalculate-hint', text: 'Recalculate updates every formula.' });
+      }
+
       const host = root.createDiv({ cls: 'pmd-preview-host' });
       renderPmdShadowPreview(host, {
         document: this.parsedDoc,
@@ -255,6 +274,38 @@ export class PmdView extends TextFileView {
       void this.commitDocumentTransition(res.value.document, res.value.warnings);
     } else {
       this.logger.error(`Form field commit rejected: ${res.error.code}`);
+    }
+  }
+
+  /**
+   * Rewrites every stale table-formula cell in `%PMD:body` to the value its
+   * own formula gives (PMD-Tools#22). Unlike `commitFieldChange`, the
+   * Preview pane has no live binding for table cells to update on its own
+   * once the document changes underneath it, so this re-renders the whole
+   * view afterward -- the only way the fixed values actually show up.
+   */
+  private recalculateFormulas(): void {
+    if (!this.parsedDoc) return;
+    const bodySection = this.parsedDoc.sections.find((s) => s.kind === 'body');
+    const bodyText = typeof bodySection?.parsedData === 'string' ? bodySection.parsedData : '';
+    const recalculated = recalculateBodyText(bodyText);
+    if (!recalculated.ok) {
+      // A genuine circular formula reference -- nothing was changed (by
+      // `recalculateBodyText`'s own contract). Surface it rather than
+      // silently doing nothing, so a stuck banner isn't a mystery.
+      this.logger.error(`Recalculate failed: ${recalculated.error.message}`);
+      new Notice("These formulas refer to each other, so they can't be calculated. Nothing was changed.");
+      return;
+    }
+    if (recalculated.value === bodyText) return;
+
+    const res = updateBodySection(this.parsedDoc, recalculated.value);
+    if (res.ok) {
+      void this.commitDocumentTransition(res.value.document, res.value.warnings).then(() => {
+        this.renderView();
+      });
+    } else {
+      this.logger.error(`Recalculate commit rejected: ${res.error.code}`);
     }
   }
 

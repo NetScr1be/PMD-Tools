@@ -902,9 +902,8 @@ function renderTableDirective(
   const formulaErrors = checkTableFormulas(table);
   const wrongValueByCell = new Map<string, string>();
   for (const e of formulaErrors) {
-    if (e.code !== 'wrong-value') continue;
-    const match = /^Row (\d+), column "([^"]+)"/.exec(e.message);
-    if (match) wrongValueByCell.set(`${match[1]}:${match[2]}`, e.message);
+    if (e.code !== 'wrong-value' || e.rowIdx === undefined || e.colName === undefined) continue;
+    wrongValueByCell.set(`${e.rowIdx + 1}:${e.colName}`, e.message);
   }
 
   const headerHtml =
@@ -997,7 +996,7 @@ function expandLeadingTabs(line: string): string {
  * NOT eligible for this tolerance, matching the four-space indented-
  * code-block boundary.
  */
-function blockStartView(line: string): string {
+export function blockStartView(line: string): string {
   const expanded = expandLeadingTabs(line);
   const m = /^( {0,3})(.*)$/.exec(expanded);
   return m ? m[2]! : expanded;

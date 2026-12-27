@@ -3,7 +3,7 @@
   "name": "Portable Markdown",
   "version": "0.1.10",
   "minAppVersion": "1.5.0",
-  "description": "A plain-text alternative to PDF for documents that need fixed layout, forms, and review comments -- authored, previewed, and losslessly round-tripped across desktop and mobile.",
+  "description": "A plain-text alternative to PDF that you can keep editing. Create documents with tables, forms, and review comments, on desktop and mobile.",
   "author": "NetScr1be",
   "authorUrl": "https://github.com/NetScr1be",
   "fundingUrl": "https://www.paypal.com/ncp/payment/ZLUYUDXZ967FU",
