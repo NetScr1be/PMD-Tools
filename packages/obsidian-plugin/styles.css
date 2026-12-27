@@ -72,8 +72,16 @@
   color: var(--text-normal);
 }
 
-.pmd-recalculate-banner button {
+.pmd-recalculate-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
   flex-shrink: 0;
+}
+
+.pmd-recalculate-hint {
+  font-size: 0.8rem;
+  color: var(--text-muted);
 }
 
 .pmd-author-pane {
