@@ -1587,7 +1587,7 @@ function renderBlockLines(
  * Prepares `%PMD:style` CSS for safe Shadow DOM injection in Alpha Basic Layout Preview.
  *
  * @Purpose Strips `@page` / `@font-face` / `@import` blocks and resolves `asset:<id>` references.
- * @Invariants Blocks `expression(...)` and `javascript:` URLs; safe for Shadow DOM `<style>` tags.
+ * @Invariants Uses only the document's own assets; safe for Shadow DOM `<style>` tags.
  * @Parameters `rawStyle` Raw `%PMD:style` CSS string; `assets` Resolved document asset map.
  * @FailureModes None.
  */
@@ -1607,13 +1607,38 @@ export function preparePreviewStylesheet(
   css = css.replace(/expression\s*\(/gi, 'invalid-expression(');
   css = css.replace(/javascript\s*:/gi, 'invalid-scheme:');
 
+  // Names are compared as the browser reads them.
+  css = decodeCssNameEscapes(css);
+  css = css.replace(/@import\b[^;]*(?:;|$)/gi, '');
+
+  // The host element belongs to the editor, not the document.
+  css = css.replace(/:host\b/gi, ':not(*)');
+
   // Resolve url(asset:<id>) references to safe data URLs.
   css = css.replace(/url\(\s*["']?asset:([a-z0-9][a-z0-9._-]*)["']?\s*\)/gi, (_m, id: string) => {
     const asset = assets.get(id);
     return asset ? `url("${asset.dataUrl}")` : 'none';
   });
 
-  return css.trim();
+  // A document is self-contained: its images are its own assets.
+  css = css.replace(/url\((?!\s*["']?\s*data:)/gi, 'invalid-url(');
+  css = css.replace(/(?:-webkit-)?image-set\(|\b(?:image|src)\(/gi, 'invalid-image(');
+
+  // Escape for the <style> element. Keep this last.
+  return css.replace(/<\//g, '<\\/').trim();
+}
+
+/**
+ * Writes escaped ASCII letters and `-` as themselves. Other escapes keep
+ * their meaning; a hex one gets the space that ends it.
+ */
+function decodeCssNameEscapes(css: string): string {
+  return css.replace(/\\(?:([0-9a-f]{1,6})(?:\r\n|\s)?|([\s\S]))/gi, (whole, hex: string | undefined, char: string | undefined) => {
+    const code = hex ? parseInt(hex, 16) : char!.charCodeAt(0);
+    const decoded = code < 0x80 ? String.fromCharCode(code) : '';
+    if (/^[a-z-]$/i.test(decoded)) return decoded;
+    return hex ? `\\${hex} ` : whole;
+  });
 }
 
 function stripAtRuleBlocks(css: string, atRule: string): string {
@@ -1685,6 +1710,7 @@ const BASE_SHADOW_PREVIEW_CSS = `
 :host {
   all: initial;
   display: block;
+  contain: paint;
   color: #1a1a1a;
   background-color: #ffffff;
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
