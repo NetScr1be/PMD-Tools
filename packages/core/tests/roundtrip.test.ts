@@ -158,6 +158,49 @@ describe('Gate G-01 & G-06: Lossless Round-Trip & Unhandled Passthrough', () => 
     expect(serialized.value).toContain(':field{name=reviewer}'); // body text verbatim
   });
 
+  it('clearing a field removes its entry instead of erroring (SPEC.md §2.3: "A field with no entry is empty", real bug: an empty value was rejected as BAD_FORM)', async () => {
+    const fixture = [
+      '%PMD-0.1\n',
+      '%PMD:meta\ntitle: Clear Field Test\n',
+      '%PMD:body\nReviewer: :field{name=reviewer}\nNotes: :field{name=notes}\n',
+      '%PMD:form\nreviewer: Ada\nnotes: Looks good\n',
+      '%PMD:end\n',
+    ].join('');
+
+    const parsed = parseDocument(fixture);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const cleared = updateFormSection(parsed.value, { reviewer: 'Ada', notes: '' });
+    expect(cleared.ok).toBe(true);
+    if (!cleared.ok) return;
+
+    const formSection = cleared.value.document.sections.find((s) => s.kind === 'form');
+    expect(formSection?.parsedData).toEqual({ reviewer: 'Ada' });
+
+    const serialized = await serializeDocument(cleared.value.document);
+    expect(serialized.ok).toBe(true);
+    if (!serialized.ok) return;
+    expect(serialized.value).toContain('%PMD:form\nreviewer: Ada\n');
+    expect(serialized.value).not.toContain('notes:');
+
+    // Clearing every field leaves no entries at all -- still a valid, empty %PMD:form section.
+    const clearedAll = updateFormSection(parsed.value, { reviewer: '', notes: '' });
+    expect(clearedAll.ok).toBe(true);
+    if (!clearedAll.ok) return;
+    const allFormSection = clearedAll.value.document.sections.find((s) => s.kind === 'form');
+    expect(allFormSection?.parsedData).toEqual({});
+
+    const serializedAll = await serializeDocument(clearedAll.value.document);
+    expect(serializedAll.ok).toBe(true);
+    if (!serializedAll.ok) return;
+    expect(serializedAll.value).toContain('%PMD:form\n');
+
+    // Must still round-trip through the parser cleanly (no leftover blank/invalid line).
+    const reparsed = parseDocument(serializedAll.value);
+    expect(reparsed.ok).toBe(true);
+  });
+
   it('updateFormSection inserts a new %PMD:form section when none exists yet (real regression: a document with :field directives but no form section yet silently wrote nothing)', async () => {
     const fixture = [
       '%PMD-0.1\n',

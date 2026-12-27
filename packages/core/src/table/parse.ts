@@ -391,7 +391,8 @@ function buildModel(table: ParsedTable): FormulaTableModel {
 interface FormulaCell {
   readonly rowIdx: number;
   readonly colIdx: number;
-  readonly colName: string;
+  /** Null for an unnamed column -- it still checks/resolves a column formula of its own (SPEC.md §3.5: column attributes, `name` included, are all optional), it just can't be the target of another cell's by-name reference, and a row's `for` can never name it. */
+  readonly colName: string | null;
   readonly decimals: number;
   readonly kind: 'row' | 'column';
   readonly formulaSource: string;
@@ -402,9 +403,10 @@ function listFormulaCells(table: ParsedTable): FormulaCell[] {
   table.rows.forEach((row, rowIdx) => {
     table.columns.forEach((col, colIdx) => {
       if (col.type !== 'number') return;
-      if (col.name === null) return; // a column's own formula needs the column to be nameable; an unnamed column simply has none.
       if (table.bodyJoins.has(`${rowIdx}:${colIdx}`)) return; // a joined place is never checked against a formula.
-      const rowHasOwnFormula = row.formula !== null && (row.for?.includes(col.name) ?? false);
+      // An unnamed column can never be named by a row's "for" -- only its
+      // own column formula can apply to it.
+      const rowHasOwnFormula = col.name !== null && row.formula !== null && (row.for?.includes(col.name) ?? false);
       const formulaSource = rowHasOwnFormula ? row.formula : col.formula;
       if (formulaSource === null) return;
       cells.push({ rowIdx, colIdx, colName: col.name, decimals: col.decimals, kind: rowHasOwnFormula ? 'row' : 'column', formulaSource });
@@ -427,28 +429,29 @@ export function checkTableFormulas(table: ParsedTable): TableError[] {
 
   for (const cell of listFormulaCells(table)) {
     const cellText = table.rows[cell.rowIdx]?.cells[cell.colIdx] ?? '';
+    const label = cell.colName !== null ? `column "${cell.colName}"` : `column ${cell.colIdx + 1}`;
     const parsed = parseFormula(cell.formulaSource);
     if (!parsed.ok) {
-      errors.push({ code: 'bad-formula', message: `Row ${cell.rowIdx + 1}, column "${cell.colName}": formula "${cell.formulaSource}" ${parsed.reason}` });
+      errors.push({ code: 'bad-formula', message: `Row ${cell.rowIdx + 1}, ${label}: formula "${cell.formulaSource}" ${parsed.reason}` });
       continue;
     }
     const evalResult = evaluateFormula(parsed.value, {
       model,
       kind: cell.kind,
-      checkedColumn: cell.colName,
+      checkedColumn: cell.colName ?? '',
       checkedRow: cell.rowIdx,
     });
     if (!evalResult.ok) {
-      errors.push({ code: 'bad-formula', message: `Row ${cell.rowIdx + 1}, column "${cell.colName}": ${evalResult.reason}` });
+      errors.push({ code: 'bad-formula', message: `Row ${cell.rowIdx + 1}, ${label}: ${evalResult.reason}` });
       continue;
     }
     if (evalResult.value === null) {
       if (cellText !== '') {
         errors.push({
           code: 'wrong-value',
-          message: `Row ${cell.rowIdx + 1}, column "${cell.colName}": formula has no value, so the cell must be empty.`,
+          message: `Row ${cell.rowIdx + 1}, ${label}: formula has no value, so the cell must be empty.`,
           rowIdx: cell.rowIdx,
-          colName: cell.colName,
+          colName: cell.colName ?? undefined,
           expected: '',
         });
       }
@@ -456,15 +459,15 @@ export function checkTableFormulas(table: ParsedTable): TableError[] {
     }
     const expected = formatFixed(evalResult.value, cell.decimals);
     if (expected === null) {
-      errors.push({ code: 'bad-formula', message: `Row ${cell.rowIdx + 1}, column "${cell.colName}": formula's value exceeds the formula bound.` });
+      errors.push({ code: 'bad-formula', message: `Row ${cell.rowIdx + 1}, ${label}: formula's value exceeds the formula bound.` });
       continue;
     }
     if (expected !== cellText) {
       errors.push({
         code: 'wrong-value',
-        message: `Row ${cell.rowIdx + 1}, column "${cell.colName}": cell holds "${cellText}" but its formula gives "${expected}".`,
+        message: `Row ${cell.rowIdx + 1}, ${label}: cell holds "${cellText}" but its formula gives "${expected}".`,
         rowIdx: cell.rowIdx,
-        colName: cell.colName,
+        colName: cell.colName ?? undefined,
         expected,
       });
     }
@@ -490,7 +493,8 @@ function withOverlay(base: FormulaTableModel, overlay: ReadonlyMap<string, EvalV
 export interface ResolvedFormulaCell {
   readonly rowIdx: number;
   readonly colIdx: number;
-  readonly colName: string;
+  /** Null for an unnamed column's own formula (SPEC.md §3.5: column attributes, `name` included, are all optional). */
+  readonly colName: string | null;
   /** Formatted exactly as it should appear in the cell; empty string means the cell should hold nothing ("no value"). */
   readonly expected: string;
 }
@@ -528,21 +532,32 @@ export function resolveTableFormulas(table: ParsedTable): ResolveTableFormulasRe
   const baseModel = buildModel(table);
   const formulaCells = listFormulaCells(table);
 
+  // Identity key (unique per formula cell, named or not) vs. the model's
+  // own by-name addressing: colIdx is always unique, but colName is null
+  // for an unnamed column (and SPEC.md §3.5 allows more than one in the
+  // same table), so `${rowIdx}:${colName}` would collide across them if
+  // used as the identity key here.
+  const identityKey = (cell: FormulaCell) => `${cell.rowIdx}:${cell.colIdx}`;
+
   const parsedByKey = new Map<string, { readonly cell: FormulaCell; readonly ast: FormulaNode }>();
+  const identityByNameKey = new Map<string, string>();
   for (const cell of formulaCells) {
     const parsed = parseFormula(cell.formulaSource);
-    if (parsed.ok) parsedByKey.set(`${cell.rowIdx}:${cell.colName}`, { cell, ast: parsed.value });
+    if (!parsed.ok) continue;
+    const key = identityKey(cell);
+    parsedByKey.set(key, { cell, ast: parsed.value });
+    if (cell.colName !== null) identityByNameKey.set(`${cell.rowIdx}:${cell.colName}`, key);
   }
 
   const deps = new Map<string, Set<string>>();
   for (const [key, { cell, ast }] of parsedByKey) {
-    const ctx: EvalContext = { model: baseModel, kind: cell.kind, checkedColumn: cell.colName, checkedRow: cell.rowIdx };
+    const ctx: EvalContext = { model: baseModel, kind: cell.kind, checkedColumn: cell.colName ?? '', checkedRow: cell.rowIdx };
     const refs = collectFormulaDependencies(ast, ctx);
     const edges = new Set<string>();
     if (refs !== null) {
       for (const ref of refs) {
-        const depKey = `${ref.row}:${ref.column}`;
-        if (parsedByKey.has(depKey)) edges.add(depKey);
+        const depKey = identityByNameKey.get(`${ref.row}:${ref.column}`);
+        if (depKey !== undefined) edges.add(depKey);
       }
     }
     deps.set(key, edges);
@@ -552,7 +567,15 @@ export function resolveTableFormulas(table: ParsedTable): ResolveTableFormulasRe
   // already resolved, until no more progress can be made. What's left is
   // exactly the cycle(s) plus anything depending on one -- no pass cap:
   // this is bounded by the graph's own real depth, not a fixed count.
+  //
+  // `overlay` is keyed by name (the shape `FormulaTableModel.getCellValue`
+  // itself takes), so only named cells are ever written into it -- an
+  // unnamed column can't be referenced by another cell's formula anyway
+  // (there's no name to address it by), so it never needs to be read back
+  // out of the model. `resultsByIdentity` tracks every resolved cell,
+  // named or not, for the final output and the cycle check below.
   const overlay = new Map<string, EvalValue>();
+  const resultsByIdentity = new Map<string, EvalValue>();
   const remaining = new Set(parsedByKey.keys());
   let progressed = true;
   while (progressed && remaining.size > 0) {
@@ -561,13 +584,17 @@ export function resolveTableFormulas(table: ParsedTable): ResolveTableFormulasRe
       if ([...deps.get(key)!].some((d) => remaining.has(d))) continue;
       const { cell, ast } = parsedByKey.get(key)!;
       const model = withOverlay(baseModel, overlay);
-      const evalResult = evaluateFormula(ast, { model, kind: cell.kind, checkedColumn: cell.colName, checkedRow: cell.rowIdx });
+      const evalResult = evaluateFormula(ast, { model, kind: cell.kind, checkedColumn: cell.colName ?? '', checkedRow: cell.rowIdx });
       if (evalResult.ok) {
         // SPEC.md §3.5: "A formula reads the numbers as the cells hold
         // them" -- round to the column's own decimals before a later
         // formula in the chain reads this cell, not the unrounded result.
         const text = evalResult.value === null ? '' : formatFixed(evalResult.value, cell.decimals);
-        if (text !== null) overlay.set(`${cell.rowIdx}:${cell.colName}`, parseNumberCellExact(text, cell.decimals));
+        if (text !== null) {
+          const parsedValue = parseNumberCellExact(text, cell.decimals);
+          resultsByIdentity.set(key, parsedValue);
+          if (cell.colName !== null) overlay.set(`${cell.rowIdx}:${cell.colName}`, parsedValue);
+        }
       }
       remaining.delete(key);
       progressed = true;
@@ -582,7 +609,7 @@ export function resolveTableFormulas(table: ParsedTable): ResolveTableFormulasRe
   for (const key of remaining) {
     const { cell, ast } = parsedByKey.get(key)!;
     const model = withOverlay(baseModel, overlay);
-    const evalResult = evaluateFormula(ast, { model, kind: cell.kind, checkedColumn: cell.colName, checkedRow: cell.rowIdx });
+    const evalResult = evaluateFormula(ast, { model, kind: cell.kind, checkedColumn: cell.colName ?? '', checkedRow: cell.rowIdx });
     if (!evalResult.ok) continue; // bad-formula is a separate concern, not this cycle's own staleness.
     const cellText = table.rows[cell.rowIdx]?.cells[cell.colIdx] ?? '';
     const expected = evalResult.value === null ? '' : formatFixed(evalResult.value, cell.decimals);
@@ -592,7 +619,7 @@ export function resolveTableFormulas(table: ParsedTable): ResolveTableFormulasRe
   }
 
   const resolved: ResolvedFormulaCell[] = [];
-  for (const [key, value] of overlay) {
+  for (const [key, value] of resultsByIdentity) {
     const { cell } = parsedByKey.get(key)!;
     const expected = value === null ? '' : formatFixed(value, cell.decimals);
     if (expected === null) continue; // formula's value exceeds the formula bound -- bad-formula's own concern.

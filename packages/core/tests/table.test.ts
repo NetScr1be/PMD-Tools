@@ -98,6 +98,30 @@ describe('PMD 0.1 table/column directive parsing & formula checking (SPEC.md §3
     expect(parsed.value.columns.map((c) => c.name)).toEqual([null, null]);
     expect(checkTableFormulas(parsed.value)).toEqual([]);
   });
+
+  it('checks a column formula even when the column has no name (real bug: checkTableFormulas skipped unnamed columns entirely)', () => {
+    const lines = [
+      ':: column {name=qty type=number}',
+      ':: column {type=number decimals=2 is="qty * 2"}',
+      '| Qty | Double |',
+      '|--:|--:|',
+      '| 3 | 6.00 |',
+    ];
+    const parsed = parseTableDirective(lines);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.value.columns.map((c) => c.name)).toEqual(['qty', null]);
+    expect(checkTableFormulas(parsed.value)).toEqual([]);
+
+    const broken = lines.map((l) => (l === '| 3 | 6.00 |' ? '| 3 | 7.00 |' : l));
+    const brokenParsed = parseTableDirective(broken);
+    expect(brokenParsed.ok).toBe(true);
+    if (!brokenParsed.ok) return;
+    const errors = checkTableFormulas(brokenParsed.value);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]!.code).toBe('wrong-value');
+    expect(errors[0]!.message).toContain('6.00');
+  });
 });
 
 describe('Joined cells (SPEC.md §3.5)', () => {

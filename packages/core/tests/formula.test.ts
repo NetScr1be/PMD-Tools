@@ -151,6 +151,21 @@ describe('PMD 0.1 table formula grammar & evaluation (SPEC.md §3.5)', () => {
     expect(result.ok && result.value).toBeNull();
   });
 
+  it('a division whose result exceeds the formula bound is bad-formula, not "no value" (real bug: divide()\'s {ok:false} meant both div-by-zero and bound overflow, and the two were conflated into "no value")', () => {
+    const f = parseFormula('999999999999999999 / 0.5');
+    expect(f.ok).toBe(true);
+    if (!f.ok) return;
+    const model: FormulaTableModel = {
+      hasColumn: () => true,
+      getRowIndexByName: () => null,
+      rowCount: 1,
+      rowsWithOwnFormula: new Set(),
+      getCellValue: () => null,
+    };
+    const result = evaluateFormula(f.value, { model, kind: 'column', checkedColumn: 'x', checkedRow: 0 });
+    expect(result.ok).toBe(false);
+  });
+
   it('rejects a formula naming a cell the table does not have (bad-formula)', () => {
     const f = parseFormula('nonexistent_column');
     expect(f.ok).toBe(true);
