@@ -6,8 +6,8 @@
  */
 
 import { formatFixed } from '../formula/rational.js';
-import { evaluateFormula, type FormulaTableModel } from '../formula/evaluate.js';
-import { parseFormula } from '../formula/grammar.js';
+import { collectFormulaDependencies, evaluateFormula, type EvalContext, type EvalValue, type FormulaTableModel } from '../formula/evaluate.js';
+import { parseFormula, type FormulaNode } from '../formula/grammar.js';
 import { isValidDateCell, isValidNumberCell, parseNumberCellExact } from './cells.js';
 import { isTableDelimiterLine, parseAttributes, splitTableRow } from '../render/markdown.js';
 
@@ -42,6 +42,8 @@ export interface TableDataRow {
   readonly for: readonly string[] | null;
   /** SPEC.md §4 "Ids": a table row is one of the construct kinds an {#id} can attach to. Null if the row's own attribute block has none. */
   readonly id: string | null;
+  /** 0-based index, within the `innerLines` `parseTableDirective` was given, of this row's own source line. PMD-Tools#22's Recalculate needs the row's real source line to rewrite a stale cell in place -- re-deriving it by re-guessing which raw lines are header/delimiter/body rows (as `table/recalculate.ts` used to) is a second, separately-maintained copy of this function's own row-classification rules, and the two had already drifted apart on a delimiter row made only of dashes. */
+  readonly sourceLine: number;
 }
 
 /** Where a joined place's real content actually lives, within the same block (header rows, or body rows) as the place itself. */
@@ -258,7 +260,10 @@ export function parseTableDirective(
     const formula = rowAttrs.attrs['is'] ?? null;
     const forRaw = rowAttrs.attrs['for'];
     const forNames = forRaw === undefined ? null : forRaw.split(/\s+/).filter((s) => s.length > 0);
-    return { cells, name, formula, for: forNames, id: rowAttrs.id ?? null };
+    // `remainingLines` is `lines.slice(i)` (the column-spec lines already
+    // consumed) -- `i + j` maps back to the row's real index within the
+    // `innerLines` `parseTableDirective` itself was given.
+    return { cells, name, formula, for: forNames, id: rowAttrs.id ?? null, sourceLine: i + j };
   });
   const bodyJoins = resolveJoins(
     rows.map((r) => r.cells),
@@ -382,74 +387,212 @@ function buildModel(table: ParsedTable): FormulaTableModel {
   };
 }
 
-/**
- * Checks every formula-bearing number cell against its stored value, per
- * SPEC.md §3.5/§4: a formula is a *claim* about the stored number, which a
- * checker confirms -- not something the cell's displayed value is computed
- * from.
- */
-export function checkTableFormulas(table: ParsedTable): TableError[] {
-  const errors: TableError[] = [];
-  const model = buildModel(table);
+/** One (row, column) place in a table whose value a formula governs -- a column's own `is=`, or a row's own trailing `is=`/`for=` naming that column (SPEC.md §3.5: "The row's `for` attribute names the columns the formula is about" -- not every number column of the row, as PMD 0.1 read it before `for` existed). Shared by `checkTableFormulas` (checks each one against its stored value) and `resolveTableFormulas` (works them out in dependency order, for PMD-Tools#22's Recalculate). */
+interface FormulaCell {
+  readonly rowIdx: number;
+  readonly colIdx: number;
+  readonly colName: string;
+  readonly decimals: number;
+  readonly kind: 'row' | 'column';
+  readonly formulaSource: string;
+}
 
+function listFormulaCells(table: ParsedTable): FormulaCell[] {
+  const cells: FormulaCell[] = [];
   table.rows.forEach((row, rowIdx) => {
     table.columns.forEach((col, colIdx) => {
       if (col.type !== 'number') return;
       if (col.name === null) return; // a column's own formula needs the column to be nameable; an unnamed column simply has none.
       if (table.bodyJoins.has(`${rowIdx}:${colIdx}`)) return; // a joined place is never checked against a formula.
-      const cellText = row.cells[colIdx] ?? '';
-      // A row's own formula is about only the columns its own "for" names
-      // (SPEC.md §3.5) -- not every number column of the row, as PMD 0.1
-      // read it before the "for" attribute existed.
       const rowHasOwnFormula = row.formula !== null && (row.for?.includes(col.name) ?? false);
       const formulaSource = rowHasOwnFormula ? row.formula : col.formula;
       if (formulaSource === null) return;
-
-      const parsed = parseFormula(formulaSource);
-      if (!parsed.ok) {
-        errors.push({ code: 'bad-formula', message: `Row ${rowIdx + 1}, column "${col.name}": formula "${formulaSource}" ${parsed.reason}` });
-        return;
-      }
-      const evalResult = evaluateFormula(parsed.value, {
-        model,
-        kind: rowHasOwnFormula ? 'row' : 'column',
-        checkedColumn: col.name,
-        checkedRow: rowIdx,
-      });
-      if (!evalResult.ok) {
-        errors.push({ code: 'bad-formula', message: `Row ${rowIdx + 1}, column "${col.name}": ${evalResult.reason}` });
-        return;
-      }
-      if (evalResult.value === null) {
-        if (cellText !== '') {
-          errors.push({
-            code: 'wrong-value',
-            message: `Row ${rowIdx + 1}, column "${col.name}": formula has no value, so the cell must be empty.`,
-            rowIdx,
-            colName: col.name,
-            expected: '',
-          });
-        }
-        return;
-      }
-      const expected = formatFixed(evalResult.value, col.decimals);
-      if (expected === null) {
-        errors.push({ code: 'bad-formula', message: `Row ${rowIdx + 1}, column "${col.name}": formula's value exceeds the formula bound.` });
-        return;
-      }
-      if (expected !== cellText) {
-        errors.push({
-          code: 'wrong-value',
-          message: `Row ${rowIdx + 1}, column "${col.name}": cell holds "${cellText}" but its formula gives "${expected}".`,
-          rowIdx,
-          colName: col.name,
-          expected,
-        });
-      }
+      cells.push({ rowIdx, colIdx, colName: col.name, decimals: col.decimals, kind: rowHasOwnFormula ? 'row' : 'column', formulaSource });
     });
   });
+  return cells;
+}
+
+/**
+ * Checks every formula-bearing number cell against its stored value, per
+ * SPEC.md §3.5/§4: a formula is a *claim* about the stored number, which a
+ * checker confirms -- not something the cell's displayed value is computed
+ * from. Deliberately a single pass against whatever is currently stored --
+ * see `resolveTableFormulas` for the dependency-order version PMD-Tools#22's
+ * Recalculate actually rewrites cells from.
+ */
+export function checkTableFormulas(table: ParsedTable): TableError[] {
+  const errors: TableError[] = [];
+  const model = buildModel(table);
+
+  for (const cell of listFormulaCells(table)) {
+    const cellText = table.rows[cell.rowIdx]?.cells[cell.colIdx] ?? '';
+    const parsed = parseFormula(cell.formulaSource);
+    if (!parsed.ok) {
+      errors.push({ code: 'bad-formula', message: `Row ${cell.rowIdx + 1}, column "${cell.colName}": formula "${cell.formulaSource}" ${parsed.reason}` });
+      continue;
+    }
+    const evalResult = evaluateFormula(parsed.value, {
+      model,
+      kind: cell.kind,
+      checkedColumn: cell.colName,
+      checkedRow: cell.rowIdx,
+    });
+    if (!evalResult.ok) {
+      errors.push({ code: 'bad-formula', message: `Row ${cell.rowIdx + 1}, column "${cell.colName}": ${evalResult.reason}` });
+      continue;
+    }
+    if (evalResult.value === null) {
+      if (cellText !== '') {
+        errors.push({
+          code: 'wrong-value',
+          message: `Row ${cell.rowIdx + 1}, column "${cell.colName}": formula has no value, so the cell must be empty.`,
+          rowIdx: cell.rowIdx,
+          colName: cell.colName,
+          expected: '',
+        });
+      }
+      continue;
+    }
+    const expected = formatFixed(evalResult.value, cell.decimals);
+    if (expected === null) {
+      errors.push({ code: 'bad-formula', message: `Row ${cell.rowIdx + 1}, column "${cell.colName}": formula's value exceeds the formula bound.` });
+      continue;
+    }
+    if (expected !== cellText) {
+      errors.push({
+        code: 'wrong-value',
+        message: `Row ${cell.rowIdx + 1}, column "${cell.colName}": cell holds "${cellText}" but its formula gives "${expected}".`,
+        rowIdx: cell.rowIdx,
+        colName: cell.colName,
+        expected,
+      });
+    }
+  }
 
   return errors;
+}
+
+/** `base`, except `getCellValue` answers from `overlay` first when it has an entry for that exact (row, column) -- used to resolve a formula cell against already-resolved formula cells' fresh values instead of their possibly-stale stored text. */
+function withOverlay(base: FormulaTableModel, overlay: ReadonlyMap<string, EvalValue>): FormulaTableModel {
+  return {
+    hasColumn: base.hasColumn,
+    getRowIndexByName: base.getRowIndexByName,
+    rowCount: base.rowCount,
+    rowsWithOwnFormula: base.rowsWithOwnFormula,
+    getCellValue(columnName, rowIndex) {
+      const key = `${rowIndex}:${columnName}`;
+      return overlay.has(key) ? overlay.get(key)! : base.getCellValue(columnName, rowIndex);
+    },
+  };
+}
+
+export interface ResolvedFormulaCell {
+  readonly rowIdx: number;
+  readonly colIdx: number;
+  readonly colName: string;
+  /** Formatted exactly as it should appear in the cell; empty string means the cell should hold nothing ("no value"). */
+  readonly expected: string;
+}
+
+export type ResolveTableFormulasResult =
+  | { readonly ok: true; readonly cells: readonly ResolvedFormulaCell[] }
+  /** A real circular reference among formula cells (PMD-Tools#22), where at
+   * least one cell in the cycle, or depending on it, does not already match
+   * what its own formula gives from the cycle's current stored values --
+   * there is no way to say what it should hold instead. */
+  | { readonly ok: false };
+
+/**
+ * Works out every formula-bearing cell's real value in dependency order --
+ * a formula that reads another formula's own cell (SPEC.md §3.5's
+ * `name@row`, `above`, or a plain same-row/same-column reference) resolves
+ * against that cell's freshly-computed value, not whatever it still has
+ * stored. Unlike `checkTableFormulas`, this is for PMD-Tools#22's
+ * Recalculate to know what to rewrite a stale cell to -- not a validity
+ * check (a formula that fails to parse or to evaluate is simply left out of
+ * the result; that's `bad-formula`'s own job to report, not this one's).
+ *
+ * Cells with no formula-to-formula dependency at all resolve immediately.
+ * A cell waiting on another formula cell resolves once that one has. Any
+ * cell that can never be resolved this way -- because it, directly or
+ * transitively, depends on itself -- is a real cycle. If every cell in
+ * that cycle already matches what its own formula gives from the cycle's
+ * current stored values (nothing to fix there), it's simply left out of
+ * the result, same as a formula that doesn't parse. Only if a cell in the
+ * cycle, or one reading from it, is actually wrong does this return
+ * `{ ok: false }` -- there is no well-defined value to offer instead, and
+ * (by `recalculateBodyText`'s own contract) nothing gets changed.
+ */
+export function resolveTableFormulas(table: ParsedTable): ResolveTableFormulasResult {
+  const baseModel = buildModel(table);
+  const formulaCells = listFormulaCells(table);
+
+  const parsedByKey = new Map<string, { readonly cell: FormulaCell; readonly ast: FormulaNode }>();
+  for (const cell of formulaCells) {
+    const parsed = parseFormula(cell.formulaSource);
+    if (parsed.ok) parsedByKey.set(`${cell.rowIdx}:${cell.colName}`, { cell, ast: parsed.value });
+  }
+
+  const deps = new Map<string, Set<string>>();
+  for (const [key, { cell, ast }] of parsedByKey) {
+    const ctx: EvalContext = { model: baseModel, kind: cell.kind, checkedColumn: cell.colName, checkedRow: cell.rowIdx };
+    const refs = collectFormulaDependencies(ast, ctx);
+    const edges = new Set<string>();
+    if (refs !== null) {
+      for (const ref of refs) {
+        const depKey = `${ref.row}:${ref.column}`;
+        if (parsedByKey.has(depKey)) edges.add(depKey);
+      }
+    }
+    deps.set(key, edges);
+  }
+
+  // Repeatedly resolve every cell whose formula-cell dependencies have all
+  // already resolved, until no more progress can be made. What's left is
+  // exactly the cycle(s) plus anything depending on one -- no pass cap:
+  // this is bounded by the graph's own real depth, not a fixed count.
+  const overlay = new Map<string, EvalValue>();
+  const remaining = new Set(parsedByKey.keys());
+  let progressed = true;
+  while (progressed && remaining.size > 0) {
+    progressed = false;
+    for (const key of [...remaining]) {
+      if ([...deps.get(key)!].some((d) => remaining.has(d))) continue;
+      const { cell, ast } = parsedByKey.get(key)!;
+      const model = withOverlay(baseModel, overlay);
+      const evalResult = evaluateFormula(ast, { model, kind: cell.kind, checkedColumn: cell.colName, checkedRow: cell.rowIdx });
+      if (evalResult.ok) overlay.set(`${cell.rowIdx}:${cell.colName}`, evalResult.value);
+      remaining.delete(key);
+      progressed = true;
+    }
+  }
+
+  // The stuck set (real cycles and anything feeding from one): checked
+  // against the fully-settled overlay plus raw fallback -- the most
+  // accurate picture available -- for whether it's actually stale, since a
+  // cycle that already matches its own current stored values has nothing
+  // to fix and is not an error.
+  for (const key of remaining) {
+    const { cell, ast } = parsedByKey.get(key)!;
+    const model = withOverlay(baseModel, overlay);
+    const evalResult = evaluateFormula(ast, { model, kind: cell.kind, checkedColumn: cell.colName, checkedRow: cell.rowIdx });
+    if (!evalResult.ok) continue; // bad-formula is a separate concern, not this cycle's own staleness.
+    const cellText = table.rows[cell.rowIdx]?.cells[cell.colIdx] ?? '';
+    const expected = evalResult.value === null ? '' : formatFixed(evalResult.value, cell.decimals);
+    if (expected !== null && expected !== cellText) {
+      return { ok: false };
+    }
+  }
+
+  const resolved: ResolvedFormulaCell[] = [];
+  for (const [key, value] of overlay) {
+    const { cell } = parsedByKey.get(key)!;
+    const expected = value === null ? '' : formatFixed(value, cell.decimals);
+    if (expected === null) continue; // formula's value exceeds the formula bound -- bad-formula's own concern.
+    resolved.push({ rowIdx: cell.rowIdx, colIdx: cell.colIdx, colName: cell.colName, expected });
+  }
+  return { ok: true, cells: resolved };
 }
 
 /**

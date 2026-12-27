@@ -996,7 +996,7 @@ function expandLeadingTabs(line: string): string {
  * NOT eligible for this tolerance, matching the four-space indented-
  * code-block boundary.
  */
-function blockStartView(line: string): string {
+export function blockStartView(line: string): string {
   const expanded = expandLeadingTabs(line);
   const m = /^( {0,3})(.*)$/.exec(expanded);
   return m ? m[2]! : expanded;

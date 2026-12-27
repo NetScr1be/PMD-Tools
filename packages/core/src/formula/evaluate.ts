@@ -75,6 +75,83 @@ function aboveRange(ctx: EvalContext): number[] {
   return rows;
 }
 
+/** One cell a formula reads from, in `FormulaTableModel` terms. */
+export interface CellDependency {
+  readonly column: string;
+  readonly row: number;
+}
+
+/**
+ * Every cell `node` reads from, under the exact same addressing rules
+ * `evaluateFormula` itself uses for `cell`/`aggregate` -- a structural
+ * walk, not an evaluation, so it never fails on a divide-by-zero or an
+ * out-of-bound value the way `evaluateFormula` can. Used by
+ * `table/parse.ts`'s `resolveTableFormulas` (PMD-Tools#22) to build a
+ * dependency graph among formula cells before evaluating any of them,
+ * so a formula that reads another formula's own cell resolves against
+ * that cell's freshly-computed value, not its possibly-stale stored one.
+ *
+ * Returns `null` for a reference `evaluateFormula` itself could not
+ * resolve either (an unknown row name, or a column the table doesn't
+ * have) -- that is a `bad-formula` the caller already has its own way
+ * to report once it actually tries to evaluate the formula; this
+ * function only ever adds graph edges for references it is sure of.
+ */
+export function collectFormulaDependencies(node: FormulaNode, ctx: EvalContext): readonly CellDependency[] | null {
+  switch (node.kind) {
+    case 'number':
+      return [];
+
+    case 'negate':
+      return collectFormulaDependencies(node.operand, ctx);
+
+    case 'abs':
+      return collectFormulaDependencies(node.arg, ctx);
+
+    case 'round':
+      return collectFormulaDependencies(node.arg, ctx);
+
+    case 'binary': {
+      const left = collectFormulaDependencies(node.left, ctx);
+      if (left === null) return null;
+      const right = collectFormulaDependencies(node.right, ctx);
+      if (right === null) return null;
+      return [...left, ...right];
+    }
+
+    case 'cell': {
+      let columnName: string;
+      let rowIndex: number;
+      if (node.at !== null) {
+        columnName = node.name;
+        const idx = ctx.model.getRowIndexByName(node.at);
+        if (idx === null) return null;
+        rowIndex = idx;
+      } else if (ctx.kind === 'column') {
+        columnName = node.name;
+        rowIndex = ctx.checkedRow;
+      } else {
+        columnName = ctx.checkedColumn;
+        const idx = ctx.model.getRowIndexByName(node.name);
+        if (idx === null) return null;
+        rowIndex = idx;
+      }
+      if (!ctx.model.hasColumn(columnName)) return null;
+      return [{ column: columnName, row: rowIndex }];
+    }
+
+    case 'aggregate': {
+      if (ctx.kind !== 'row') return null;
+      return aboveRange(ctx).map((row) => ({ column: ctx.checkedColumn, row }));
+    }
+
+    default: {
+      const exhaustive: never = node;
+      return exhaustive;
+    }
+  }
+}
+
 export function evaluateFormula(node: FormulaNode, ctx: EvalContext): EvalResult {
   switch (node.kind) {
     case 'number':

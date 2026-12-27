@@ -83,7 +83,9 @@ export {
 } from './formula/grammar.js';
 
 export {
+  collectFormulaDependencies,
   evaluateFormula,
+  type CellDependency,
   type EvalContext,
   type EvalResult,
   type EvalValue,
@@ -99,8 +101,11 @@ export {
 export {
   checkTableFormulas,
   parseTableDirective,
+  resolveTableFormulas,
   type ColumnSpec,
   type ParsedTable,
+  type ResolvedFormulaCell,
+  type ResolveTableFormulasResult,
   type TableDataRow,
   type TableError,
   type TableErrorCode,

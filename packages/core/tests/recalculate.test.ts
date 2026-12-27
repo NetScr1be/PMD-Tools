@@ -19,8 +19,8 @@ describe('getBodyFormulaMismatches / recalculateBodyText (PMD-Tools#22)', () => 
   it('finds the real mismatches from #22\'s own reported fixture (voltage edited, current/power now wrong)', () => {
     const mismatches = getBodyFormulaMismatches(VOLTAGE_TABLE);
     expect(mismatches).toHaveLength(2);
-    expect(mismatches.map((m) => m.error.colName)).toEqual(['current', 'power']);
-    expect(mismatches.every((m) => m.error.rowIdx === 0)).toBe(true);
+    expect(mismatches.map((m) => m.colName)).toEqual(['current', 'power']);
+    expect(mismatches.every((m) => m.rowIdx === 0)).toBe(true);
   });
 
   it('recalculates to the exact values #22 itself states as the expected result', () => {
@@ -79,7 +79,7 @@ describe('getBodyFormulaMismatches / recalculateBodyText (PMD-Tools#22)', () => 
     // (line total, which reads qty/price directly) is visible --
     // subtotal and tax still "match" their own stale input.
     const before = getBodyFormulaMismatches(body);
-    expect(before.map((m) => m.error.colName)).toEqual(['linetotal']);
+    expect(before.map((m) => m.colName)).toEqual(['linetotal']);
 
     const result = recalculateBodyText(body);
     expect(result.ok).toBe(true);
@@ -103,6 +103,24 @@ describe('getBodyFormulaMismatches / recalculateBodyText (PMD-Tools#22)', () => 
 
     const result = recalculateBodyText(body);
     expect(result).toEqual({ ok: false, error: { code: 'circular-formula', message: expect.any(String) } });
+  });
+
+  it('a cycle whose stored values already satisfy both formulas is not an error -- there is nothing to fix', () => {
+    const body = [
+      '::: table',
+      ':: column {name=a type=number decimals=0 is="b"}',
+      ':: column {name=b type=number decimals=0 is="a"}',
+      '',
+      '| A | B |',
+      '|--:|--:|',
+      '| 5 | 5 |',
+      ':::',
+      '',
+    ].join('\n');
+
+    expect(getBodyFormulaMismatches(body)).toHaveLength(0);
+    const result = recalculateBodyText(body);
+    expect(result).toEqual({ ok: true, value: body });
   });
 
   it('fixes two separate ::: table blocks in one body independently, leaving the text between and around them untouched', () => {
@@ -152,5 +170,265 @@ describe('getBodyFormulaMismatches / recalculateBodyText (PMD-Tools#22)', () => 
   it('a cell that is empty when its formula genuinely has no value is left alone (not a real #22 case, but checkTableFormulas\' own "no value" wrong-value variant must not crash the rewrite)', () => {
     const body = '::: table\n:: column {name=a type=number decimals=0}\n:: column {name=b type=number decimals=0 is="a + 1"}\n\n| A | B |\n|--:|--:|\n|  | 5 |\n:::\n';
     expect(() => recalculateBodyText(body)).not.toThrow();
+  });
+
+  describe('review: rewriting a row must not damage the rest of it', () => {
+    it('keeps an escaped pipe in another cell intact and does not gain a cell', () => {
+      const body = [
+        '::: table',
+        ':: column {name=label type=text}',
+        ':: column {name=a type=number decimals=0}',
+        ':: column {name=n type=number decimals=0 is="a + 2"}',
+        '',
+        '| Label | A | N |',
+        '|--|--:|--:|',
+        '| x \\| y | 2 | 3 |',
+        ':::',
+        '',
+      ].join('\n');
+
+      const result = recalculateBodyText(body);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value).toContain('| x \\| y | 2 | 4 |');
+      expect(getBodyFormulaMismatches(result.value)).toHaveLength(0);
+    });
+
+    it('keeps a row attribute block with escaped quotes and a literal "}" byte for byte', () => {
+      const attrs = '{.k #i note="say \\"hi\\" x" empty="" b="a}b"}';
+      const body = [
+        '::: table',
+        ':: column {name=a type=number decimals=0}',
+        ':: column {name=n type=number decimals=0 is="a + 2"}',
+        '',
+        '| A | N |',
+        '|--:|--:|',
+        `| 2 | 3 | ${attrs}`,
+        ':::',
+        '',
+      ].join('\n');
+
+      const result = recalculateBodyText(body);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value).toContain(`| 2 | 4 | ${attrs}`);
+      expect(result.value).toContain(attrs);
+    });
+
+    it('keeps a row\'s own is="sum(above)" formula attribute quoted, and resolves the aggregate it names', () => {
+      const body = [
+        '::: table',
+        ':: column {name=n type=number decimals=0}',
+        '',
+        '| N |',
+        '|--:|',
+        '| 2 |',
+        '| 3 |',
+        '| 0 | {is="sum(above)" for="n"}',
+        ':::',
+        '',
+      ].join('\n');
+
+      const result = recalculateBodyText(body);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value).toContain('| 5 | {is="sum(above)" for="n"}');
+      expect(getBodyFormulaMismatches(result.value)).toHaveLength(0);
+    });
+
+    it('does not crash or corrupt a row with fewer physical cells than declared columns', () => {
+      const body = [
+        '::: table',
+        ':: column {name=a type=number decimals=0}',
+        ':: column {name=b type=number decimals=0}',
+        ':: column {name=c type=number decimals=0 is="a + b"}',
+        '',
+        '| A | B | C |',
+        '|--:|--:|--:|',
+        '| 2 | 3 |',
+        ':::',
+        '',
+      ].join('\n');
+
+      expect(() => recalculateBodyText(body)).not.toThrow();
+      const result = recalculateBodyText(body);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      // The physically-missing third cell can't be spliced in -- left alone,
+      // not corrupted (no stray extra pipe or garbled row).
+      expect(result.value).toContain('| 2 | 3 |');
+    });
+  });
+
+  describe('review: fenced code blocks are never mistaken for a real table directive', () => {
+    it('ignores a stale ::: table example shown inside a fenced code block', () => {
+      const body = [
+        '# Doc',
+        '',
+        '```',
+        '::: table',
+        ':: column {name=a type=number decimals=0}',
+        ':: column {name=b type=number decimals=0 is="a + 1"}',
+        '',
+        '| A | B |',
+        '|--:|--:|',
+        '| 1 | 9 |',
+        ':::',
+        '```',
+        '',
+        'Some real text after.',
+        '',
+      ].join('\n');
+
+      expect(getBodyFormulaMismatches(body)).toHaveLength(0);
+      expect(recalculateBodyText(body)).toEqual({ ok: true, value: body });
+    });
+
+    it('still fixes a real table that follows a fenced example of one', () => {
+      const body = [
+        '```',
+        '::: table',
+        ':: column {name=a type=number decimals=0}',
+        ':: column {name=b type=number decimals=0 is="a + 1"}',
+        '',
+        '| A | B |',
+        '|--:|--:|',
+        '| 1 | 9 |',
+        ':::',
+        '```',
+        '',
+        '::: table',
+        ':: column {name=x type=number decimals=0}',
+        ':: column {name=y type=number decimals=0 is="x + 1"}',
+        '',
+        '| X | Y |',
+        '|--:|--:|',
+        '| 1 | 9 |',
+        ':::',
+        '',
+      ].join('\n');
+
+      const mismatches = getBodyFormulaMismatches(body);
+      expect(mismatches).toHaveLength(1);
+      expect(mismatches[0]!.colName).toBe('y');
+
+      const result = recalculateBodyText(body);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value).toContain('| 1 | 9 |'); // the fenced example, untouched
+      expect(result.value).toContain('| 1 | 2 |'); // the real table, fixed
+    });
+  });
+
+  describe('review: a real circular formula writes no value and reports the error, instead of growing forever', () => {
+    it('a="b*10", b="a*10" with decimals=2 does not write an astronomically large number', () => {
+      const body = [
+        '::: table',
+        ':: column {name=a type=number decimals=2 is="b * 10"}',
+        ':: column {name=b type=number decimals=2 is="a * 10"}',
+        '',
+        '| A | B |',
+        '|--:|--:|',
+        '| 1.00 | 1.00 |',
+        ':::',
+        '',
+      ].join('\n');
+
+      const result = recalculateBodyText(body);
+      expect(result).toEqual({ ok: false, error: { code: 'circular-formula', message: expect.any(String) } });
+    });
+
+    it('a self-referential formula ("a" is="a * 2") does not empty the cell', () => {
+      const body = [
+        '::: table',
+        ':: column {name=a type=number decimals=0 is="a * 2"}',
+        '',
+        '| A |',
+        '|--:|',
+        '| 1 |',
+        ':::',
+        '',
+      ].join('\n');
+
+      const result = recalculateBodyText(body);
+      expect(result).toEqual({ ok: false, error: { code: 'circular-formula', message: expect.any(String) } });
+    });
+  });
+
+  describe('review: no pass cap on real (acyclic) dependency chains', () => {
+    it('resolves a 70-deep chain of column formulas in one call', () => {
+      const depth = 70;
+      const columns = [':: column {name=b0 type=number decimals=0}'];
+      for (let i = 1; i < depth; i += 1) {
+        columns.push(`:: column {name=b${i} type=number decimals=0 is="b${i - 1} + 1"}`);
+      }
+      const headerCells = Array.from({ length: depth }, (_, i) => `B${i}`).join(' | ');
+      const delimiterCells = Array.from({ length: depth }, () => '--:').join('|');
+      // b0 = 1 (raw, correct); every other cell is stale (stored as 0).
+      const rowCells = ['1', ...Array.from({ length: depth - 1 }, () => '0')].join(' | ');
+
+      const body = [
+        '::: table',
+        ...columns,
+        '',
+        `| ${headerCells} |`,
+        `|${delimiterCells}|`,
+        `| ${rowCells} |`,
+        ':::',
+        '',
+      ].join('\n');
+
+      const result = recalculateBodyText(body);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      const expectedCells = Array.from({ length: depth }, (_, i) => String(1 + i)).join(' | ');
+      expect(result.value).toContain(`| ${expectedCells} |`);
+      expect(getBodyFormulaMismatches(result.value)).toHaveLength(0);
+    });
+
+    it('resolves a named-row dependency chain (name@row) correctly', () => {
+      const body = [
+        '::: table',
+        ':: column {name=n type=number decimals=0}',
+        '',
+        '| N |',
+        '|--:|',
+        '| 10 | {name=first}',
+        '| 0 | {is="n@first + 1" for="n"}',
+        '| 0 | {is="n@first + 2" for="n"}',
+        ':::',
+        '',
+      ].join('\n');
+
+      const result = recalculateBodyText(body);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value).toContain('| 11 | {is="n@first + 1" for="n"}');
+      expect(result.value).toContain('| 12 | {is="n@first + 2" for="n"}');
+    });
+  });
+
+  describe('review: a header row made only of single dashes is not mistaken for the delimiter row', () => {
+    it('leaves the real delimiter row untouched and fixes only the real body row', () => {
+      const body = [
+        '::: table',
+        ':: column {name=a type=number decimals=0}',
+        ':: column {name=b type=number decimals=0 is="a + 1"}',
+        '',
+        '| - | - |',
+        '| A | B |',
+        '|--:|--:|',
+        '| 1 | 9 |',
+        ':::',
+        '',
+      ].join('\n');
+
+      const result = recalculateBodyText(body);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value).toContain('|--:|--:|');
+      expect(result.value).toContain('| 1 | 2 |');
+      expect(getBodyFormulaMismatches(result.value)).toHaveLength(0);
+    });
   });
 });
