@@ -64,7 +64,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
   padding: 0.5rem 0.75rem;
   border-radius: 6px;
   border: 1px solid var(--text-warning);
@@ -72,16 +73,38 @@
   color: var(--text-normal);
 }
 
+.pmd-recalculate-banner > span {
+  /* Real bug on a narrow (phone) screen: a flex item's default min-width
+     is its content's intrinsic width, not 0 -- without this, the message
+     refuses to shrink/wrap and instead squeezes the actions beside it
+     into an unreadably narrow column. */
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .pmd-recalculate-actions {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  flex-shrink: 0;
+  flex-wrap: wrap;
 }
 
 .pmd-recalculate-hint {
   font-size: 0.8rem;
   color: var(--text-muted);
+}
+
+/* Real bug seen on a phone (Android, dark theme, 0.1.11): below this
+   width there's no room for the message, button and hint side by side at
+   all -- the hint ran off the right edge instead of wrapping. Stack them
+   top to bottom (message, then button, then hint -- already the DOM
+   order, so no reordering needed here) with each one full width. */
+@media (max-width: 480px) {
+  .pmd-recalculate-banner,
+  .pmd-recalculate-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
 }
 
 .pmd-author-pane {
@@ -150,4 +173,26 @@
   width: 100%;
   box-sizing: border-box;
   overflow: hidden;
+}
+
+/* Real bug on Android (0.1.11): tapping a `:field` input in Basic Preview
+   opened the keyboard and the preview collapsed to a thin empty strip.
+   `.pmd-view-container` is pinned to `height: 100%` and `.pmd-preview-host`
+   is a flex child with its own `overflow: auto` -- a flex item whose
+   overflow isn't `visible` has an automatic minimum size of 0, so once the
+   keyboard shrinks the viewport, it has nothing stopping it from
+   collapsing to 0 height instead of just scrolling. Desktop is unaffected
+   (not under body.is-mobile): let the container take its natural height
+   and have Obsidian's own scrollable view-content ancestor be the single
+   scroll area, instead of a second, nested one inside .pmd-preview-host --
+   a focused field only reliably scrolls into view above the keyboard when
+   there is exactly one scrolling ancestor to scroll. */
+body.is-mobile .pmd-view-container {
+  height: auto;
+  overflow: visible;
+}
+
+body.is-mobile .pmd-preview-host {
+  flex: none;
+  overflow: visible;
 }

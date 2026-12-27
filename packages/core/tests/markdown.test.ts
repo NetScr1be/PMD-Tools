@@ -92,6 +92,30 @@ describe('@pmd-tools/core markdown sanitizer, logger & auth hooks', () => {
     expect(html.match(/<table/g)).toHaveLength(1); // still no nested-table bug
   });
 
+  it('applies the delimiter row\'s left/center/right alignment to header and body cells (real bug: alignment was parsed only far enough to locate the delimiter row, never read out, so every column rendered unaligned)', () => {
+    const body = [
+      '::: table',
+      '| Item | Qty | Note |',
+      '|:--|--:|:--:|',
+      '| Widgets | 3 | ok |',
+      ':::',
+    ].join('\n');
+
+    const html = renderPmdBodyToHtml(body);
+    expect(html).toContain('<th style="text-align: left">Item</th>');
+    expect(html).toContain('<th style="text-align: right">Qty</th>');
+    expect(html).toContain('<th style="text-align: center">Note</th>');
+    expect(html).toContain('<td style="text-align: left">Widgets</td>');
+    expect(html).toContain('<td style="text-align: right">3</td>');
+    expect(html).toContain('<td style="text-align: center">ok</td>');
+  });
+
+  it('a column the delimiter row leaves unmarked ("---", no colons) gets no text-align style at all, not "left"', () => {
+    const body = ['::: table', '| Item |', '| --- |', '| Widgets |', ':::'].join('\n');
+    const html = renderPmdBodyToHtml(body);
+    expect(html).not.toContain('text-align');
+  });
+
   it('flags a wrong stated value on the real cell, via the real validator, not a silent recalculation', () => {
     const body = [
       '::: table',

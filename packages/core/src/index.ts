@@ -102,6 +102,7 @@ export {
   checkTableFormulas,
   parseTableDirective,
   resolveTableFormulas,
+  type ColumnAlign,
   type ColumnSpec,
   type ParsedTable,
   type ResolvedFormulaCell,
