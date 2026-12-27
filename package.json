@@ -3,7 +3,7 @@
   "version": "0.1.0-alpha",
   "private": true,
   "type": "module",
-  "description": "Portable Markdown (.pmd) authoring, preview, and lossless round-trip suite.",
+  "description": "Portable Markdown (.pmd) authoring, preview, and lossless editing suite.",
   "license": "AGPL-3.0-only",
   "workspaces": [
     "packages/*"

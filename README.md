@@ -2,7 +2,7 @@
 
 **Portable Markdown (`.pmd`)** is a plain-text alternative to PDF that you can keep editing. Create documents with tables, forms, and review comments, on desktop and mobile. A PDF is a dead end -- once you have one, you can't really edit it; you go back to whatever made it and export a brand new one from scratch.
 
-PMD skips that. You open the same file, make a change, save it, and everything you didn't touch comes back exactly as it was -- no silent reformatting, nothing dropped. That's a lossless (no automatic reformatting), round-trip (no dead end) tool, authored and previewed across desktop and mobile.
+PMD skips that. You open the same file, make a change, save it, and everything you didn't touch comes back exactly as it was -- no silent reformatting, nothing dropped. That's a lossless tool, authored and previewed across desktop and mobile.
 
 This repo holds the format tools, the **Portable Markdown** Obsidian plugin, and a standalone PWA editor.
 
