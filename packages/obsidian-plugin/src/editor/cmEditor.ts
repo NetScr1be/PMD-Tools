@@ -83,13 +83,16 @@ function buildTheme(fontSizeRem: number): ReturnType<typeof EditorView.theme> {
       textDecorationSkipInk: 'none',
       textUnderlineOffset: '3px',
     },
-    '.cm-tooltip.pmd-problem-tooltip': {
+    // CodeMirror puts the explanation inside a box of its own, white by default.
+    '.cm-tooltip.cm-tooltip-hover': {
       maxWidth: '32rem',
-      padding: '0.4rem 0.6rem',
       border: '1px solid var(--text-error)',
       borderRadius: '4px',
       backgroundColor: 'var(--background-primary)',
       color: 'var(--text-normal)',
+    },
+    '.pmd-problem-tooltip': {
+      padding: '0.4rem 0.6rem',
       fontSize: '0.85rem',
       whiteSpace: 'pre-line',
     },
