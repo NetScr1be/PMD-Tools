@@ -1,0 +1,109 @@
+name: Publish Obsidian Plugin Beta
+
+# Builds a branch and publishes it as a GitHub pre-release, so it can be
+# tried on a real phone through the BRAT plugin before it is released.
+# Started by hand only (Actions tab -> this workflow -> Run workflow).
+# It never touches the version in the repository, so Obsidian's own plugin
+# directory, which reads manifest.json on main, keeps offering the last
+# full release.
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'Branch to build'
+        required: true
+        default: main
+      version:
+        description: 'Beta version: next release number plus -beta.N, e.g. 0.1.12-beta.1'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Runs the branch's own code, so this job gets a read-only token.
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - name: Check the version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]; then
+            echo "::error::Version must look like 0.1.12-beta.1"
+            exit 1
+          fi
+          released="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          base="${VERSION%-beta.*}"
+          newest="$(printf '%s\n%s\n' "$released" "$base" | sort -V | tail -n 1)"
+          if [[ "$base" == "$released" || "$newest" != "$base" ]]; then
+            echo "::error::$VERSION must be newer than the current release, $released"
+            exit 1
+          fi
+
+      - name: Checkout branch with submodules
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch }}
+          submodules: true
+          persist-credentials: false
+
+      - name: Record the commit
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify gates and build
+        run: npm run verify:gates
+
+      - name: Collect files and stamp the beta version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          mkdir beta
+          cp packages/obsidian-plugin/main.js packages/obsidian-plugin/styles.css beta/
+          jq --arg v "$VERSION" '.version = $v' packages/obsidian-plugin/manifest.json > beta/manifest.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: beta
+          path: beta/
+          if-no-files-found: error
+
+  # Can write releases, so it runs nothing from the branch.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: beta
+          path: beta
+
+      # The tag GitHub creates here points at main; the notes name the
+      # commit that was really built. A tag made with this token does not
+      # start release-plugin.yml.
+      - name: Publish the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          BRANCH: ${{ inputs.branch }}
+          SHA: ${{ needs.build.outputs.sha }}
+        run: |
+          gh release create "$VERSION" beta/main.js beta/manifest.json beta/styles.css \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$VERSION" \
+            --notes "Test build, not a release. Built from $BRANCH at https://github.com/$GITHUB_REPOSITORY/tree/$SHA" \
+            --prerelease --latest=false

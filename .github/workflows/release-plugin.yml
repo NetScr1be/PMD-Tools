@@ -15,7 +15,9 @@ on:
       # "v0.1.0-alpha" tag 2 days ago. Every real release since has been
       # created some other way, bypassing this workflow (and the
       # attestation/checksum fixes added here) entirely.
-      - '*'
+      # Full versions only (0.1.12). A beta such as 0.1.12-beta.1 must never
+      # be published as a full release; beta-plugin.yml handles those.
+      - '[0-9]+.[0-9]+.[0-9]+'
   # Lets `verify:gates` and the attestation step be exercised for real,
   # in the actual CI environment, without creating a public release --
   # the only way to otherwise reach the attestation step is a real tag
