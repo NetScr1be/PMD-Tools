@@ -7,6 +7,7 @@ import {
   preparePreviewStylesheet,
   renderPmdBodyToHtml,
   sanitizeHtmlFragment,
+  type ResolvedAsset,
 } from '../src/index.js';
 
 describe('@pmd-tools/core markdown sanitizer, logger & auth hooks', () => {
@@ -54,6 +55,15 @@ describe('@pmd-tools/core markdown sanitizer, logger & auth hooks', () => {
     expect(css).not.toContain('@import');
     expect(css).toContain('color: #123456');
     expect(css).toContain('invalid-expression(');
+  });
+
+  it('keeps ordinary preview styles, escapes and embedded images', () => {
+    const css = 'li::before { content: "\\2713\\00a0"; } .\\31 23 > p { color: red; }';
+    expect(preparePreviewStylesheet(css)).toBe('li::before { content: "\\2713 \\00a0 "; } .\\31 23 > p { color: red; }');
+    const image = { id: 'pic', mediaType: 'image/png', dataUrl: 'data:image/png;base64,AAAA' } as ResolvedAsset;
+    expect(preparePreviewStylesheet('p { background: url(asset:pic) no-repeat; }', new Map([['pic', image]]))).toBe(
+      'p { background: url("data:image/png;base64,AAAA") no-repeat; }',
+    );
   });
 
   it('formats operational log lines with component version provenance', () => {
