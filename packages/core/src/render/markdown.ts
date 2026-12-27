@@ -42,9 +42,24 @@ const DEFINITION_LINE_RE = /^\[([^\]]+)\]:\s*(\S+)(?:\s+"([^"]*)")?\s*$/;
  * line -- upstream 403fb94: the block's content still extends to its
  * container's end, this is a separate, additional document-validity
  * check, not a replacement for that parsing behavior), `duplicate-
- * definition` and `unused-definition` (upstream c1f6f0d).
+ * definition` and `unused-definition` (upstream c1f6f0d). `bad-attribute`,
+ * `bad-directive`, `bad-field`, `bad-form` and `duplicate-id` (SPEC.md §4,
+ * PMD-Tools#24), and `unknown-id` plus the remaining depth of `bad-field`/
+ * `bad-form`/`bad-directive` (PMD-Tools#30, found reviewing #24) are the
+ * declared validity rules @pmd-tools/core didn't check yet, now
+ * implemented here alongside the above.
  */
-export type MarkdownValidityCode = 'raw-html' | 'unclosed-fence' | 'duplicate-definition' | 'unused-definition';
+export type MarkdownValidityCode =
+  | 'raw-html'
+  | 'unclosed-fence'
+  | 'duplicate-definition'
+  | 'unused-definition'
+  | 'bad-attribute'
+  | 'bad-directive'
+  | 'bad-field'
+  | 'bad-form'
+  | 'duplicate-id'
+  | 'unknown-id';
 
 /**
  * Mutable state threaded through a single render pass: body validity
@@ -63,10 +78,42 @@ interface RenderContext {
   readonly errors: Set<MarkdownValidityCode>;
   readonly usedDefinitionNames: Set<string>;
   readonly tokens: string[];
+  /**
+   * The source text of the tokens that stand for characters or code, not
+   * for a link or an image: a definition's name is compared as written
+   * (SPEC.md §3.1), so `[a\*]` and [`x`] need it back.
+   */
+  readonly tokenSources: Map<number, string>;
+  /** SPEC.md §4 "Ids": every heading/directive/table-row id seen so far, across the whole body. */
+  readonly seenIds: Set<string>;
+  /**
+   * SPEC.md §4 "Fields": a name belongs to one `field`, to one `check`, or
+   * to the `choice`s of one group (whose values all differ). `kind` is
+   * 'field' | 'check' | 'choice'; `values` is populated only for a
+   * 'choice' group, tracking which values that group has already used.
+   */
+  readonly fieldNames: Map<string, { kind: string; values?: Set<string> }>;
+  /**
+   * SPEC.md §4 "Internal links"/"Page references": every `#id` link target
+   * and every `page` directive's `of` value, collected during the render
+   * pass. Checked against `seenIds` only after the whole body has
+   * rendered (same reasoning as `usedDefinitionNames`): a link can point
+   * forward to an id that hasn't been seen yet at the point the link
+   * itself is rendered.
+   */
+  readonly referencedIds: Set<string>;
 }
 
 function newRenderContext(): RenderContext {
-  return { errors: new Set(), usedDefinitionNames: new Set(), tokens: [] };
+  return {
+    errors: new Set(),
+    usedDefinitionNames: new Set(),
+    tokens: [],
+    tokenSources: new Map(),
+    seenIds: new Set(),
+    fieldNames: new Map(),
+    referencedIds: new Set(),
+  };
 }
 
 /**
@@ -113,6 +160,17 @@ function decodeCharacterReferences(text: string): string {
 }
 
 /**
+ * The form in which two definition names are compared (SPEC.md §3.1): the
+ * case of letters and the kind and number of spaces between words don't
+ * count. Character references are decoded because `renderInlines` has
+ * already decoded them in the text it looks names up from. Empty for a
+ * name that holds only spaces, which names nothing.
+ */
+function normalizeDefinitionName(raw: string): string {
+  return decodeCharacterReferences(raw).replace(/[ \t\n]+/g, ' ').trim().toLowerCase().toUpperCase();
+}
+
+/**
  * Collects `[name]: target "title"` definitions from the body and returns
  * it with definition lines removed (SPEC.md §3: "It is no block of the
  * document, and nothing of it is shown"). Names are matched case-
@@ -148,8 +206,8 @@ function collectLinkDefinitions(
     }
     if (atParagraphStart) {
       const m = DEFINITION_LINE_RE.exec(line);
-      if (m) {
-        const name = m[1]!.toLowerCase();
+      const name = m ? normalizeDefinitionName(m[1]!) : '';
+      if (m && name !== '') {
         if (!definitions.has(name)) {
           definitions.set(name, { target: m[2]!, title: m[3] ?? null });
         } else {
@@ -273,6 +331,29 @@ export function parseAttributes(raw: string): ParsedAttributes {
   return { id, classes, attrs };
 }
 
+const VALID_LANG_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{1,8})*$/;
+
+/**
+ * SPEC.md §4 "Ids" and "Attributes": checks an id/lang pair pulled from any
+ * heading, directive or table row against the rest of the document seen so
+ * far. Separate from `formatHtmlAttrs` (which only *formats* safe
+ * attributes) because `formatHtmlAttrs` has no `RenderContext` and is
+ * called from table-row rendering too, where threading one through would
+ * touch far more than this validity check needs.
+ */
+function checkAttrValidity(parsed: ParsedAttributes, ctx: RenderContext): void {
+  if (parsed.id) {
+    if (ctx.seenIds.has(parsed.id)) {
+      ctx.errors.add('duplicate-id');
+    } else {
+      ctx.seenIds.add(parsed.id);
+    }
+  }
+  if (parsed.attrs['lang'] && !VALID_LANG_RE.test(parsed.attrs['lang'])) {
+    ctx.errors.add('bad-attribute');
+  }
+}
+
 /**
  * Formats safe `id`, `class`, and `lang` HTML attributes from parsed PMD attributes.
  */
@@ -311,17 +392,18 @@ function renderInlines(
   definitions: ReadonlyMap<string, LinkDefinition> = new Map(),
   ctx: RenderContext = newRenderContext(),
 ): string {
-  const stash = (html: string): string => {
+  const stash = (html: string, source?: string): string => {
     const idx = ctx.tokens.length;
     ctx.tokens.push(html);
+    if (source !== undefined) ctx.tokenSources.set(idx, source);
     return `\u0000TOK${idx}\u0000`;
   };
 
   // 1. Protect code spans first (highest precedence in SPEC.md §3.3). A
   // line end inside a code span is a space, and the spaces before it stay
   // (upstream 55a46c5) -- not dropped, and not left as a raw newline.
-  let work = text.replace(/(`+)([\s\S]*?)\1/g, (_m, _ticks: string, code: string) => {
-    return stash(`<code>${escapeHtml(code.replace(/\n/g, ' '))}</code>`);
+  let work = text.replace(/(`+)([\s\S]*?)\1/g, (full, _ticks: string, code: string) => {
+    return stash(`<code>${escapeHtml(code.replace(/\n/g, ' '))}</code>`, full);
   });
 
   // 1b. Named/numeric character references, read in text and in targets,
@@ -333,14 +415,14 @@ function renderInlines(
   // an escaped delimiter like `\*` can never be misread as real markup by
   // the emphasis/link/image passes below it -- a real bug this fixes:
   // `\*not emphasis\*` previously still became `<em>`, backslashes and all.
-  work = work.replace(/\\([!-/:-@[-`{-~])/g, (_m, ch: string) => stash(escapeHtml(ch)));
+  work = work.replace(/\\([!-/:-@[-`{-~])/g, (full, ch: string) => stash(escapeHtml(ch), full));
 
   // 2. Hard breaks: a backslash, or two or more spaces, at the end of a
   // line that is not the last of its block (upstream 55a46c5) -- a line
   // with no following "\n" (the block's last line) naturally never
   // matches either pattern, since both require a real line end to consume.
-  work = work.replace(/\\\n/g, () => stash('<br />'));
-  work = work.replace(/ {2,}\n/g, () => stash('<br />'));
+  work = work.replace(/\\\n/g, (full) => stash('<br />', full));
+  work = work.replace(/ {2,}\n/g, (full) => stash('<br />', full));
 
   // 3. Images: ![alt](asset:<id>), target written as-is, between <angle
   // brackets> (which may hold spaces), or empty (SPEC.md §3.3, upstream
@@ -388,6 +470,12 @@ function renderInlines(
       const target = angleTarget ?? plainTarget ?? '';
       const renderedLabel = renderInlines(label, assets, formAnswers, definitions, ctx);
       if (isSafeLinkTarget(target)) {
+        // SPEC.md §4 "Internal links": every #id target names an id in
+        // the body (unknown-id) -- recorded here, checked later once the
+        // whole body has rendered (a link may point forward).
+        if (target.startsWith('#')) {
+          ctx.referencedIds.add(target.slice(1));
+        }
         const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
         return stash(`<a href="${escapeHtml(target)}"${titleAttr} rel="noopener noreferrer">${renderedLabel}</a>`);
       }
@@ -404,40 +492,9 @@ function renderInlines(
     return stash(`<a href="mailto:${escapeHtml(email)}" rel="noopener noreferrer">${escapeHtml(email)}</a>`);
   });
 
-  // 4b. Reference-style images and links: ![alt][name] / [text][name],
-  // resolved against collectLinkDefinitions' map (SPEC.md §3). Only the
-  // full form is handled -- not the collapsed ([text][]) or shortcut
-  // ([text] alone) reference forms, which risk false-positives on
-  // ordinary bracketed text and aren't demonstrated in any real sample.
-  // Both label and name exclude "[" too, same reasoning as step 3/4
-  // above. A name actually resolved against a real definition is recorded
-  // in `ctx.usedDefinitionNames`, so `renderPmdBodyToHtml` can flag any
-  // definition nothing named (`unused-definition`, upstream c1f6f0d).
-  work = work.replace(/!\[([^\[\]]*)\]\[([^\[\]]+)\]/g, (full, alt: string, name: string) => {
-    const def = definitions.get(name.toLowerCase());
-    if (!def) return full;
-    ctx.usedDefinitionNames.add(name.toLowerCase());
-    if (def.target.startsWith('asset:')) {
-      const assetId = def.target.slice('asset:'.length);
-      const resolved = assets.get(assetId);
-      if (resolved && resolved.mediaType.startsWith('image/')) {
-        return stash(`<img src="${resolved.dataUrl}" alt="${escapeHtml(alt)}" />`);
-      }
-      return stash(`<span class="pmd-missing-asset">[missing asset: ${escapeHtml(assetId)}]</span>`);
-    }
-    return stash(`<span class="pmd-blocked-image">[external image blocked: ${escapeHtml(alt)}]</span>`);
-  });
-  work = work.replace(/\[([^\[\]]+)\]\[([^\[\]]+)\]/g, (full, label: string, name: string) => {
-    const def = definitions.get(name.toLowerCase());
-    if (!def) return full;
-    ctx.usedDefinitionNames.add(name.toLowerCase());
-    const renderedLabel = renderInlines(label, assets, formAnswers, definitions, ctx);
-    if (isSafeLinkTarget(def.target)) {
-      const titleAttr = def.title ? ` title="${escapeHtml(def.title)}"` : '';
-      return stash(`<a href="${escapeHtml(def.target)}"${titleAttr} rel="noopener noreferrer">${renderedLabel}</a>`);
-    }
-    return stash(`<span class="pmd-link-text">${renderedLabel}</span>`);
-  });
+  // 4b. Images and links by reference: [text][name], [name][] and [name],
+  // and the same three after a "!" (SPEC.md §3.3).
+  work = renderReferences(work, assets, formAnswers, definitions, ctx, stash);
 
   // 5. Inline directives: :name[content]{attrs}, :name[content], :name{attrs}
   work = work.replace(
@@ -448,11 +505,43 @@ function renderInlines(
       }
       const parsedAttrs = rawAttrs ? parseAttributes(rawAttrs) : { classes: [], attrs: {} };
       if (name === 'field' || name === 'check' || name === 'choice') {
+        // SPEC.md §4 "Ids"/"Attributes": a field/check/choice is an inline
+        // directive too -- its own {#id}/{lang=} is checked the same as
+        // any other construct's, not skipped just because this block
+        // returns early below instead of falling to the generic branch.
+        checkAttrValidity(parsedAttrs, ctx);
         const fieldName = parsedAttrs.attrs['name'];
         if (!fieldName || !/^[a-z][a-z0-9-]*$/.test(fieldName)) {
+          ctx.errors.add('bad-field');
           return `${prefix}${stash(
             `<span class="pmd-form-invalid" title="bad-field: missing or invalid name">[invalid :${escapeHtml(name)}]</span>`,
           )}`;
+        }
+        // SPEC.md §4 "Fields": a field/check/choice directive has no
+        // content of its own -- content is for the label text beside it.
+        if (content !== undefined) {
+          ctx.errors.add('bad-field');
+        }
+        // SPEC.md §4 "Fields": a name belongs to one field, to one check,
+        // or to the choices of one group, whose values all differ.
+        const existing = ctx.fieldNames.get(fieldName);
+        if (name === 'choice') {
+          const choiceValueForDedup = parsedAttrs.attrs['value'];
+          if (!existing) {
+            ctx.fieldNames.set(fieldName, { kind: 'choice', values: choiceValueForDedup ? new Set([choiceValueForDedup]) : new Set() });
+          } else if (existing.kind !== 'choice') {
+            ctx.errors.add('bad-field');
+          } else if (choiceValueForDedup) {
+            if (existing.values!.has(choiceValueForDedup)) {
+              ctx.errors.add('bad-field');
+            } else {
+              existing.values!.add(choiceValueForDedup);
+            }
+          }
+        } else if (existing) {
+          ctx.errors.add('bad-field');
+        } else {
+          ctx.fieldNames.set(fieldName, { kind: name });
         }
         if (name === 'field') {
           const currentValue = formAnswers.get(fieldName) ?? '';
@@ -469,6 +558,7 @@ function renderInlines(
         // choice: a group of radios sharing `name`, one value per directive, at most one chosen per group.
         const choiceValue = parsedAttrs.attrs['value'];
         if (!choiceValue) {
+          ctx.errors.add('bad-field');
           return `${prefix}${stash(
             `<span class="pmd-form-invalid" title="bad-field: choice has no value">[invalid :choice]</span>`,
           )}`;
@@ -479,7 +569,23 @@ function renderInlines(
         )}`;
       }
       if (name === 'page') {
+        checkAttrValidity(parsedAttrs, ctx);
+        // SPEC.md §4 "Page references": a page directive has an `of`
+        // attribute and no content -- literal bracket text like `:page[12]`
+        // is not a label to display, it's an invalid directive. Missing
+        // `of` entirely is the same rule, not a separate one: both are
+        // "doesn't have exactly an `of` attribute and nothing else."
+        if (content !== undefined || !parsedAttrs.attrs['of']) {
+          ctx.errors.add('bad-directive');
+        }
         const targetId = parsedAttrs.attrs['of'] ?? '?';
+        if (parsedAttrs.attrs['of']) {
+          // SPEC.md §4 "Page references": `of` names an id in the body
+          // (unknown-id) -- checked once the whole body has rendered and
+          // every real id has had a chance to be seen (see the deferred
+          // pass in renderPmdBodyToHtml).
+          ctx.referencedIds.add(parsedAttrs.attrs['of']);
+        }
         return `${prefix}${stash(
           `<span class="pmd-page-badge" title="Page reference">[page: ${escapeHtml(targetId)}]</span>`,
         )}`;
@@ -488,6 +594,7 @@ function renderInlines(
         ? name
         : 'span';
       const inner = content !== undefined ? renderInlines(content, assets, formAnswers, definitions, ctx) : '';
+      checkAttrValidity(parsedAttrs, ctx);
       return `${prefix}${stash(`<${safeTag}${formatHtmlAttrs(parsedAttrs)}>${inner}</${safeTag}>`)}`;
     },
   );
@@ -528,6 +635,101 @@ function renderInlines(
   // chosen at line 167 precisely because it cannot appear in real markdown text.
   // eslint-disable-next-line no-control-regex -- intentional sentinel, not an accidental control char
   return work.replace(/\u0000TOK(\d+)\u0000/g, (_m, idxStr: string) => ctx.tokens[Number(idxStr)] ?? '');
+}
+
+/** The end of a `:name` that starts an inline directive, so the bracket after it holds the directive's content. */
+const DIRECTIVE_NAME_BEFORE_BRACKET_RE = /(?:^|[^a-zA-Z0-9:]):[a-z][a-z0-9-]*$/;
+
+/**
+ * Resolves images and links by reference (SPEC.md §3.3): `[text][name]`,
+ * `[name][]` and `[name]`, each also after a "!". Brackets that name no
+ * definition stay as text. A scan from left to right rather than one
+ * replace per form, because what a bracket is depends on what follows it:
+ * in `[a][b]` with no definition of `b`, `[a]` is text even if `a` has one,
+ * while `[b]` may still be the text of `[b][c]`.
+ *
+ * Every name resolved is recorded in `ctx.usedDefinitionNames`, so
+ * `renderPmdBodyToHtml` can flag a definition nothing names.
+ */
+function renderReferences(
+  text: string,
+  assets: ReadonlyMap<string, ResolvedAsset>,
+  formAnswers: ReadonlyMap<string, string>,
+  definitions: ReadonlyMap<string, LinkDefinition>,
+  ctx: RenderContext,
+  stash: (html: string) => string,
+): string {
+  if (definitions.size === 0) return text;
+
+  // The name a bracket's content gives, or null if it can't be one: it is
+  // blank, or it holds a link or an image, whose brackets no name has.
+  const nameOf = (content: string): string | null => {
+    let isName = true;
+    // eslint-disable-next-line no-control-regex -- the stash sentinel, see renderInlines
+    const source = content.replace(/\u0000TOK(\d+)\u0000/g, (_m, idx: string) => {
+      const tokenSource = ctx.tokenSources.get(Number(idx));
+      if (tokenSource === undefined) isName = false;
+      return tokenSource ?? '';
+    });
+    const name = normalizeDefinitionName(source);
+    return isName && name !== '' ? name : null;
+  };
+
+  const bracketRe = /(!?)\[([^[\]]*)\](?:\[([^[\]]*)\])?/g;
+  let out = '';
+  let pos = 0;
+  for (let m = bracketRe.exec(text); m !== null; m = bracketRe.exec(text)) {
+    const [full, bang, content, second] = m as unknown as [string, string, string, string | undefined];
+    const firstLength = bang.length + content.length + 2;
+
+    if (bang === '' && DIRECTIVE_NAME_BEFORE_BRACKET_RE.test(text.slice(0, m.index))) {
+      bracketRe.lastIndex = m.index + firstLength;
+      continue;
+    }
+
+    const secondName = second === undefined ? null : nameOf(second);
+    const name = secondName ?? nameOf(content);
+    const def = name === null ? undefined : definitions.get(name);
+    if (name === null || def === undefined) {
+      // Text. What follows it is looked at again on its own.
+      bracketRe.lastIndex = m.index + firstLength;
+      continue;
+    }
+
+    ctx.usedDefinitionNames.add(name);
+    const end = m.index + (secondName !== null || second === '' ? full.length : firstLength);
+    out += text.slice(pos, m.index) + stash(
+      bang === '!'
+        ? referencedImageHtml(content, def, assets)
+        : referencedLinkHtml(renderInlines(content, assets, formAnswers, definitions, ctx), def, ctx),
+    );
+    pos = end;
+    bracketRe.lastIndex = end;
+  }
+  return out + text.slice(pos);
+}
+
+function referencedImageHtml(alt: string, def: LinkDefinition, assets: ReadonlyMap<string, ResolvedAsset>): string {
+  if (!def.target.startsWith('asset:')) {
+    return `<span class="pmd-blocked-image">[external image blocked: ${escapeHtml(alt)}]</span>`;
+  }
+  const assetId = def.target.slice('asset:'.length);
+  const resolved = assets.get(assetId);
+  if (resolved && resolved.mediaType.startsWith('image/')) {
+    return `<img src="${resolved.dataUrl}" alt="${escapeHtml(alt)}" />`;
+  }
+  return `<span class="pmd-missing-asset">[missing asset: ${escapeHtml(assetId)}]</span>`;
+}
+
+function referencedLinkHtml(renderedLabel: string, def: LinkDefinition, ctx: RenderContext): string {
+  if (!isSafeLinkTarget(def.target)) {
+    return `<span class="pmd-link-text">${renderedLabel}</span>`;
+  }
+  if (def.target.startsWith('#')) {
+    ctx.referencedIds.add(def.target.slice(1));
+  }
+  const titleAttr = def.title ? ` title="${escapeHtml(def.title)}"` : '';
+  return `<a href="${escapeHtml(def.target)}"${titleAttr} rel="noopener noreferrer">${renderedLabel}</a>`;
 }
 
 /**
@@ -626,6 +828,37 @@ export function renderPmdBodyToHtml(
     }
   }
 
+  // SPEC.md §4 "Form": every entry of the form section names a field of
+  // the body -- checked only now that the body render has collected every
+  // real field/check/choice name that actually exists (ctx.fieldNames).
+  // Also SPEC.md §4 "Form": "the value of a check is yes or no, and the
+  // value of a group of choices is the value of one of them" -- a form
+  // entry can name a real field and still hold a value that field could
+  // never produce (field itself has no value constraint; only check and
+  // choice do).
+  for (const [formKey, formValue] of formAnswers) {
+    const entry = ctx.fieldNames.get(formKey);
+    if (!entry) {
+      ctx.errors.add('bad-form');
+    } else if (entry.kind === 'check' && formValue !== 'yes' && formValue !== 'no') {
+      ctx.errors.add('bad-form');
+    } else if (entry.kind === 'choice' && !entry.values?.has(formValue)) {
+      ctx.errors.add('bad-form');
+    }
+  }
+
+  // SPEC.md §4 "Internal links"/"Page references": every #id target and
+  // every page directive's `of` names an id in the body (unknown-id) --
+  // checked only now that the whole body has rendered and every real id
+  // has had a chance to be seen (a link, same as a reference definition,
+  // may point forward to something later in the document).
+  for (const id of ctx.referencedIds) {
+    if (!ctx.seenIds.has(id)) {
+      ctx.errors.add('unknown-id');
+      break;
+    }
+  }
+
   const errorBanner =
     ctx.errors.size > 0
       ? `<div data-pmd-invalid="true"><ul class="pmd-body-errors">${[...ctx.errors]
@@ -657,6 +890,7 @@ function renderTableDirective(
   ctx: RenderContext,
 ): string {
   const parsed = parseTableDirective(innerLines, directiveAttrs.attrs);
+  checkAttrValidity(directiveAttrs, ctx);
   const attrHtml = formatHtmlAttrs(directiveAttrs);
 
   if (!parsed.ok) {
@@ -706,7 +940,20 @@ function renderTableDirective(
           return `<${tag}${spanAttrs(colSpan, rowSpan)}${flagAttr}>${renderInlines(cellText, assets, formAnswers, definitions, ctx)}</${tag}>`;
         })
         .join('');
-      return `<tr>${cellsHtml}</tr>`;
+      // SPEC.md §4 "Ids": a structured table row is one of the construct
+      // kinds an {#id} can attach to -- checked here the same way every
+      // other id-bearing construct is, since this row's own attrs went
+      // through table/parse.ts's own parsing, not formatHtmlAttrs.
+      let idAttr = '';
+      if (row.id) {
+        if (ctx.seenIds.has(row.id)) {
+          ctx.errors.add('duplicate-id');
+        } else {
+          ctx.seenIds.add(row.id);
+        }
+        idAttr = ` id="${escapeHtml(row.id)}"`;
+      }
+      return `<tr${idAttr}>${cellsHtml}</tr>`;
     })
     .join('');
 
@@ -877,6 +1124,7 @@ function renderBlockLines(
         ? name
         : 'div';
       const innerHtml = renderBlockLines(innerLines, assets, formAnswers, definitions, ctx);
+      checkAttrValidity(attrs, ctx);
       out.push(`<${safeTag} data-pmd-directive="${escapeHtml(name)}"${formatHtmlAttrs(attrs)}>${innerHtml}</${safeTag}>`);
       continue;
     }
@@ -892,6 +1140,7 @@ function renderBlockLines(
         const safeTag = SAFE_ELEMENT_NAME_RE.test(name) && !UNSAFE_DIRECTIVE_TAG_NAMES.includes(name)
           ? name
           : 'div';
+        checkAttrValidity(attrs, ctx);
         out.push(`<${safeTag} data-pmd-directive="${escapeHtml(name)}"${formatHtmlAttrs(attrs)}></${safeTag}>`);
       }
       i += 1;
@@ -926,6 +1175,7 @@ function renderBlockLines(
       let rest = headingMatch[2] ?? '';
       rest = /^#+[ \t]*$/.test(rest) ? '' : rest.replace(/[ \t]+#+[ \t]*$/, '');
       const { text, attrs } = splitTrailingAttributes(rest);
+      checkAttrValidity(attrs, ctx);
       out.push(`<h${level}${formatHtmlAttrs(attrs)}>${renderInlines(text, assets, formAnswers, definitions, ctx)}</h${level}>`);
       i += 1;
       continue;
@@ -1046,6 +1296,7 @@ function renderBlockLines(
         const tbody = bodyRows
           .map((row) => {
             const { cells, rowAttrs } = splitTableRow(row);
+            checkAttrValidity(rowAttrs, ctx);
             return `<tr${formatHtmlAttrs(rowAttrs)}>${cells.map((c) => `<td>${renderInlines(c, assets, formAnswers, definitions, ctx)}</td>`).join('')}</tr>`;
           })
           .join('');
@@ -1087,7 +1338,9 @@ function renderBlockLines(
           itemHasOpenParagraph = false;
         } else {
           contentStartCol = markerWidth + Math.min(spacesAfter.length, 4);
-          itemLines.push(firstContent);
+          // A task list box is read before a link is (SPEC.md §3.1): the
+          // backslash keeps `[x]` text though a definition has the name `x`.
+          itemLines.push(/^\[[xX]\](?:[ \t]|$)/.test(firstContent) ? `\\${firstContent}` : firstContent);
           itemHasOpenParagraph = !startsNonParagraphBlock(firstContent);
         }
         i += 1;
@@ -1141,6 +1394,7 @@ function renderBlockLines(
     if (setextMatch) {
       const level = setextMatch[1]!.startsWith('=') ? 1 : 2;
       const { text, attrs } = splitTrailingAttributes(paraLines.join(' '));
+      checkAttrValidity(attrs, ctx);
       out.push(`<h${level}${formatHtmlAttrs(attrs)}>${renderInlines(text, assets, formAnswers, definitions, ctx)}</h${level}>`);
       i += 1;
       continue;

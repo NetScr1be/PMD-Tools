@@ -4,7 +4,7 @@
 
 PMD skips that. You open the same file, make a change, save it, and everything you didn't touch comes back exactly as it was -- no silent reformatting, nothing dropped. That's a lossless (no automatic reformatting), round-trip (no dead end) tool, authored and previewed across desktop and mobile.
 
-This repo holds the format tools and the **Portable Markdown** Obsidian plugin.
+This repo holds the format tools, the **Portable Markdown** Obsidian plugin, and a standalone PWA editor.
 
 > **Early-stage project.** Both the [Portable Markdown spec](https://github.com/portable-markdown/spec) and this plugin's code are under active, frequent development. Please update to the latest plugin version before filing an issue -- it may already be fixed.
 
@@ -21,3 +21,13 @@ Found a bug, have a question, or want to suggest something? Genuinely welcome, n
 1. Enable **Portable Markdown** in Obsidian under **Settings -> Community plugins**.
 2. Create notes using **Create new PMD note** (`create-new-pmd-note`) from the Command Palette, or right-click the File Explorer background to select **New PMD note**.
 3. Switch between **Author**, **Basic Preview**, and **Raw Container** modes inside `PmdView`.
+
+## PWA Editor Usage
+
+No Obsidian, no install, no account -- open a `.pmd` file straight from the browser.
+
+1. Open the live editor: **[netscr1be.github.io/PMD-Tools](https://netscr1be.github.io/PMD-Tools/)**.
+2. Use **Open .pmd** / **Export .pmd** to load and save files from your device.
+3. Switch between the same **Author**, **Basic Preview**, and **Raw Container** modes as the Obsidian plugin.
+
+It's a real installable PWA (offline-first once loaded, no server round-trip to read or edit a file) -- source lives in [`pmd-pwa-editor`](https://github.com/NetScr1be/pmd-pwa-editor), vendored here as a git submodule (`packages/pwa-editor`).

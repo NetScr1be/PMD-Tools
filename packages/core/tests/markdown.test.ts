@@ -217,6 +217,87 @@ describe('Reference-style links and definitions (SPEC.md §3, upstream c1f6f0d)'
   });
 });
 
+describe('Short link styles: [name] and [name][] (SPEC.md §3.3)', () => {
+  const Z = '\n\n# Z {#z}\n\n[z]: #z\n';
+  const LINK = '<a href="#z" rel="noopener noreferrer">z</a>';
+  const INVALID = 'data-pmd-invalid="true"';
+
+  it('[name] and [name][] are links, and count as naming the definition', () => {
+    for (const ref of ['[z]', '[z][]']) {
+      const html = renderPmdBodyToHtml(`See ${ref}.${Z}`);
+      expect(html).toContain(`See ${LINK}.`);
+      expect(html).not.toContain(INVALID);
+    }
+  });
+
+  it('![name] and ![name][] are images', () => {
+    const assets = new Map([['c', { mediaType: 'image/png', dataUrl: 'data:image/png;base64,AA==' }]] as const);
+    for (const ref of ['![Chart]', '![Chart][]']) {
+      const html = renderPmdBodyToHtml(`${ref}\n\n[chart]: asset:c`, assets);
+      expect(html).toBe('<p><img src="data:image/png;base64,AA==" alt="Chart" /></p>');
+    }
+  });
+
+  it('a short link to an id that does not exist is unknown-id', () => {
+    const html = renderPmdBodyToHtml('[z]\n\n[z]: #nowhere');
+    expect(html).toContain('unknown-id');
+    expect(html).not.toContain('unused-definition');
+  });
+
+  it('a definition that nothing names is still unused-definition', () => {
+    expect(renderPmdBodyToHtml(`Text.${Z}`)).toContain('unused-definition');
+  });
+
+  it('brackets that name no definition stay text', () => {
+    const html = renderPmdBodyToHtml(`[1], a[i][j], [], [ ] and [z].${Z}`);
+    expect(html).toContain(`[1], a[i][j], [], [ ] and ${LINK}.`);
+  });
+
+  it('escaped brackets, code and a target in parentheses do not name the definition', () => {
+    for (const text of ['\\[z\\]', '`[z]`', '[z](https://example.org/)']) {
+      expect(renderPmdBodyToHtml(text + Z)).toContain('unused-definition');
+    }
+  });
+
+  it('[a][b] is text if b has no definition, though a has one', () => {
+    const html = renderPmdBodyToHtml(`[z][ghost]${Z}`);
+    expect(html).toContain('<p>[z][ghost]</p>');
+    expect(html).toContain('unused-definition');
+  });
+
+  it('the content of an inline directive is not a name, but may hold a short link', () => {
+    const plain = renderPmdBodyToHtml(`:mark[z]${Z}`);
+    expect(plain).toContain('<mark>z</mark>');
+    expect(plain).toContain('unused-definition');
+    const nested = renderPmdBodyToHtml(`:mark[see [z]]${Z}`);
+    expect(nested).toContain(`<mark>see ${LINK}</mark>`);
+    expect(nested).not.toContain(INVALID);
+    // 10:30[z] starts no directive, so its bracket is a link.
+    expect(renderPmdBodyToHtml(`10:30[z]${Z}`)).toContain(`10:30${LINK}`);
+  });
+
+  it('a task list box is a box though a definition has the name x, and [x][] is a link', () => {
+    const def = '\n\n# X {#x}\n\n[x]: #x\n';
+    const box = renderPmdBodyToHtml(`- [x] done${def}`);
+    expect(box).toContain('[x] done');
+    expect(box).toContain('unused-definition');
+    expect(renderPmdBodyToHtml(`- [x][] link${def}`)).toContain('<a href="#x"');
+  });
+
+  it('names match across line ends, spaces, code, escapes and character references', () => {
+    for (const [use, def] of [
+      ['[the\nspec]', '[The  Spec]'],
+      ['[`npm i`]', '[`npm i`]'],
+      ['[a\\*]', '[a\\*]'],
+      ['[R&amp;D]', '[R&amp;D]'],
+    ]) {
+      const html = renderPmdBodyToHtml(`${use}\n\n${def}: https://example.org/`);
+      expect(html).toContain('<a href="https://example.org/"');
+      expect(html).not.toContain(INVALID);
+    }
+  });
+});
+
 describe('Block-level CommonMark conformance (SPEC.md §3.1) -- indentation/content-start rework', () => {
   it('a thematic break is also ***/___ , not just ---, and never a list item (upstream e32f490/51dc04d)', () => {
     expect(renderPmdBodyToHtml('***')).toContain('<hr />');
@@ -333,5 +414,68 @@ describe('buildShadowPreviewContent', () => {
     const { html } = buildShadowPreviewContent(parsed.value, []);
     expect(html).toContain('value="Ada"');
     expect(/data-pmd-field-name="ok"[^>]*checked/.test(html)).toBe(true);
+  });
+});
+
+describe('SPEC.md §4 validity, PMD-Tools#30 (found reviewing #24, no real fixture in docs/pmd-spec for these)', () => {
+  it('bad-form: a check answered neither yes nor no flags bad-form', () => {
+    const html = renderPmdBodyToHtml(':check{name=agree} I agree.', new Map(), new Map([['agree', 'maybe']]));
+    expect(html).toContain('data-pmd-invalid="true"');
+    expect(html).toContain('bad-form');
+  });
+
+  it('bad-form: a choice answered a value its own group never declared flags bad-form', () => {
+    const body = ':choice{name=size value=small} Small\n:choice{name=size value=large} Large';
+    const html = renderPmdBodyToHtml(body, new Map(), new Map([['size', 'medium']]));
+    expect(html).toContain('bad-form');
+  });
+
+  it('bad-form: a choice answered a value its group DID declare stays clean (no false positive)', () => {
+    const body = ':choice{name=size value=small} Small\n:choice{name=size value=large} Large';
+    const html = renderPmdBodyToHtml(body, new Map(), new Map([['size', 'small']]));
+    expect(html).not.toContain('data-pmd-invalid="true"');
+  });
+
+  it('bad-directive: a page directive with no "of" attribute at all flags bad-directive', () => {
+    const html = renderPmdBodyToHtml('See page :page{}.', new Map());
+    expect(html).toContain('bad-directive');
+  });
+
+  it('bad-field: an invalid/missing name now flags the document, not just an inline span', () => {
+    const html = renderPmdBodyToHtml(':field{name=Bad_Name} label', new Map());
+    expect(html).toContain('data-pmd-invalid="true"');
+    expect(html).toContain('bad-field');
+  });
+
+  it('bad-field: a choice with no value now flags the document, not just an inline span', () => {
+    const html = renderPmdBodyToHtml(':choice{name=size} no value', new Map());
+    expect(html).toContain('bad-field');
+  });
+
+  it('unknown-id: a link to an id nothing in the body declares flags unknown-id', () => {
+    const html = renderPmdBodyToHtml('[broken](#nowhere)', new Map());
+    expect(html).toContain('unknown-id');
+  });
+
+  it('unknown-id: a link pointing FORWARD to a real id later in the document stays clean (deferred check, same reasoning as unused-definition)', () => {
+    const html = renderPmdBodyToHtml('[jump](#later)\n\n# Later {#later}', new Map());
+    expect(html).not.toContain('data-pmd-invalid="true"');
+  });
+
+  it('unknown-id: a real link to a structured table row\'s own {#id} stays clean -- the exact case PMD-Tools#30 flagged as a false-positive risk before this fix (real sample: docs/pmd-spec/samples/invoice.pmd\'s own {#total} row)', () => {
+    const body = 'See [the total](#total) below.\n\n::: table\n| A | B |\n|--:|--:|\n| 1 | 2 | {#total}\n:::\n';
+    const html = renderPmdBodyToHtml(body, new Map());
+    expect(html).not.toContain('data-pmd-invalid="true"');
+    expect(html).toContain('id="total"');
+  });
+
+  it('duplicate-id: a field/check/choice directive\'s own {#id} is checked too, not just headings -- checkAttrValidity wasn\'t called in that branch before this fix', () => {
+    const html = renderPmdBodyToHtml('# One {#dup}\n\n:field{name=x #dup}', new Map());
+    expect(html).toContain('duplicate-id');
+  });
+
+  it('bad-attribute: a field directive\'s own lang attribute is checked too, same reason as the id case above', () => {
+    const html = renderPmdBodyToHtml(':field{name=x lang=notalang}', new Map());
+    expect(html).toContain('bad-attribute');
   });
 });
