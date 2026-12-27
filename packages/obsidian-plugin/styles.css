@@ -177,22 +177,27 @@
 
 /* Real bug on Android (0.1.11): tapping a `:field` input in Basic Preview
    opened the keyboard and the preview collapsed to a thin empty strip.
-   `.pmd-view-container` is pinned to `height: 100%` and `.pmd-preview-host`
-   is a flex child with its own `overflow: auto` -- a flex item whose
-   overflow isn't `visible` has an automatic minimum size of 0, so once the
-   keyboard shrinks the viewport, it has nothing stopping it from
-   collapsing to 0 height instead of just scrolling. Desktop is unaffected
-   (not under body.is-mobile): let the container take its natural height
-   and have Obsidian's own scrollable view-content ancestor be the single
-   scroll area, instead of a second, nested one inside .pmd-preview-host --
-   a focused field only reliably scrolls into view above the keyboard when
-   there is exactly one scrolling ancestor to scroll. */
+   `.pmd-preview-host` is a flex child with its own `overflow: auto` -- a
+   flex item whose overflow isn't `visible` has an automatic minimum size
+   of 0, so once the keyboard shrinks the viewport, it has nothing
+   stopping it from collapsing to 0 height instead of just scrolling.
+   Verified in real Obsidian 1.16.2 (`app.emulateMobile(true)`) that
+   `.pmd-view-container` IS Obsidian's own `.view-content` -- the only
+   scroller -- so an earlier version of this fix that gave it
+   `overflow: visible` removed that scroller entirely (Basic Preview
+   couldn't scroll at all), and giving `.pmd-preview-host` itself
+   `overflow: visible` cut off wide tables. The real fix is `flex: none`
+   on `.pmd-preview-host` alone, so it takes its natural height within the
+   one real scroller instead of being squeezed by `flex: 1 1 auto`, plus
+   bottom padding/scroll-padding on the container so the end of the
+   document and a focused field clear Obsidian's floating mobile toolbar
+   (`--view-bottom-spacing`). Desktop is unaffected (not under
+   body.is-mobile). */
 body.is-mobile .pmd-view-container {
-  height: auto;
-  overflow: visible;
+  padding-bottom: calc(0.75rem + max(0px, var(--view-bottom-spacing, 0px)));
+  scroll-padding-bottom: calc(0.75rem + max(0px, var(--view-bottom-spacing, 0px)));
 }
 
 body.is-mobile .pmd-preview-host {
   flex: none;
-  overflow: visible;
 }
