@@ -42,7 +42,10 @@ const DEFINITION_LINE_RE = /^\[([^\]]+)\]:\s*(\S+)(?:\s+"([^"]*)")?\s*$/;
  * upstream 6c9d3d0), `unclosed-fence` (a fenced code block with no closing
  * line -- upstream 403fb94: the block's content still extends to its
  * container's end, this is a separate, additional document-validity
- * check, not a replacement for that parsing behavior), `duplicate-
+ * check, not a replacement for that parsing behavior),
+ * `unclosed-directive` (the same for a `::: name` line; SPEC.md §3.1 says
+ * a directive is closed by a line of colons, and the code is the one
+ * pmd-rs uses), `duplicate-
  * definition` and `unused-definition` (upstream c1f6f0d). `bad-attribute`,
  * `bad-directive`, `bad-field`, `bad-form` and `duplicate-id` (SPEC.md §4,
  * PMD-Tools#24), and `unknown-id` plus the remaining depth of `bad-field`/
@@ -53,6 +56,7 @@ const DEFINITION_LINE_RE = /^\[([^\]]+)\]:\s*(\S+)(?:\s+"([^"]*)")?\s*$/;
 export type MarkdownValidityCode =
   | 'raw-html'
   | 'unclosed-fence'
+  | 'unclosed-directive'
   | 'duplicate-definition'
   | 'unused-definition'
   | 'bad-attribute'
@@ -1149,8 +1153,81 @@ function startsNonParagraphBlock(blockStartViewLine: string): boolean {
 const BULLET_MARKER_RE = /^([-*+])(?:( +)(.*))?$/;
 const ORDERED_MARKER_RE = /^(\d{1,9})[.)](?:( +)(.*))?$/;
 
+const DIRECTIVE_CLOSE_RE = /^:{3,}\s*$/;
+
 const HTML_PRE_LIKE_RE = /^<\/?(pre|script|style|textarea)(?:[ \t>]|$)/i;
 const HTML_TAG_START_RE = /^<\/?[a-zA-Z][a-zA-Z0-9-]*(?:[ \t>]|\/>|$)/;
+
+/** For a line that starts a block of HTML, whether a line is its last, or null for a block that ends before a blank line. */
+function htmlBlockEnd(line: string): ((l: string) => boolean) | null {
+  if (/^<!--/.test(line)) return (l) => l.includes('-->');
+  if (/^<\?/.test(line)) return (l) => l.includes('?>');
+  if (/^<!\[CDATA\[/.test(line)) return (l) => l.includes(']]>');
+  if (/^<![a-zA-Z]/.test(line)) return (l) => l.includes('>');
+  if (HTML_PRE_LIKE_RE.test(line)) return (l) => /<\/(?:pre|script|style|textarea)>/i.test(l);
+  return null;
+}
+
+function startsHtmlBlock(line: string): boolean {
+  return /^(?:<!--|<\?|<![a-zA-Z]|<!\[CDATA\[)/.test(line) || HTML_TAG_START_RE.test(line);
+}
+
+/**
+ * The index of the line that closes the directive that `lines[open]`
+ * opens, or null if none does. Any line of three or more colons closes the
+ * innermost open directive, however many colons opened it (SPEC.md §3.1).
+ * Colons in a code block or in a list item inside the directive close
+ * nothing of it, and a directive that opens in a block of HTML is text.
+ */
+export function findDirectiveEnd(lines: readonly string[], open: number): number | null {
+  let depth = 1;
+  let i = open + 1;
+  while (i < lines.length) {
+    const line = blockStartView(lines[i] ?? '');
+    const fence = /^(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence) {
+      const closeRe = new RegExp(`^ {0,3}\\${fence[0]!}{${fence.length},}\\s*$`);
+      i += 1;
+      while (i < lines.length && !closeRe.test(lines[i] ?? '')) i += 1;
+      i += 1;
+      continue;
+    }
+    if (startsHtmlBlock(line)) {
+      const isLast = htmlBlockEnd(line);
+      while (i < lines.length) {
+        const cur = lines[i] ?? '';
+        if (DIRECTIVE_CLOSE_RE.test(blockStartView(cur)) || (isLast === null && cur.trim() === '')) break;
+        i += 1;
+        if (isLast?.(cur)) break;
+      }
+      continue;
+    }
+    const item = THEMATIC_BREAK_RE.test(line) ? null : (BULLET_MARKER_RE.exec(line) ?? ORDERED_MARKER_RE.exec(line));
+    if (item) {
+      const markerWidth = /^\d/.test(line) ? item[1]!.length + 1 : 1;
+      const contentStartCol = markerWidth + (item[3] ? Math.min(item[2]!.length, 4) : 1);
+      let afterBlank = false;
+      i += 1;
+      while (i < lines.length) {
+        const cur = expandLeadingTabs(lines[i] ?? '');
+        const blank = cur.trim() === '';
+        const isInItem = blank || cur.length - cur.trimStart().length >= contentStartCol;
+        if (!isInItem && (afterBlank || startsNonParagraphBlock(blockStartView(cur)))) break;
+        afterBlank = blank;
+        i += 1;
+      }
+      continue;
+    }
+    if (DIRECTIVE_CLOSE_RE.test(line)) {
+      depth -= 1;
+      if (depth === 0) return i;
+    } else if (/^:{3,}\s+[a-z][a-z0-9-]*/.test(line)) {
+      depth += 1;
+    }
+    i += 1;
+  }
+  return null;
+}
 
 function renderBlockLines(
   lines: readonly string[],
@@ -1210,28 +1287,22 @@ function renderBlockLines(
     // Container directive: ::: name {attrs}
     const dirOpenMatch = /^(:{3,})\s+([a-z][a-z0-9-]*)(?:\s+\{([^}]*)\})?\s*$/.exec(line);
     if (dirOpenMatch) {
-      const markerLen = dirOpenMatch[1]!.length;
       const name = dirOpenMatch[2]!;
       const attrs = dirOpenMatch[3] ? parseAttributes(dirOpenMatch[3]) : { classes: [], attrs: {} };
-      const innerLines: string[] = [];
-      let depth = 1;
-      i += 1;
-      while (i < lines.length && depth > 0) {
-        const cur = lines[i] ?? '';
-        if (/^:{3,}\s+[a-z][a-z0-9-]*/.test(cur)) {
-          depth += 1;
-          innerLines.push(cur);
-        } else if (new RegExp(`^:{${markerLen},}\\s*$`).test(cur)) {
-          depth -= 1;
-          if (depth > 0) {
-            innerLines.push(cur);
-          }
-        } else {
-          innerLines.push(cur);
-        }
-        i += 1;
+      const end = findDirectiveEnd(lines, start);
+      const innerLines = lines.slice(start + 1, end ?? lines.length);
+      i = end === null ? lines.length : end + 1;
+      if (end === null) {
+        // A closing line that was commented out: PMD has no comments.
+        const spoiled = innerLines.findIndex((l) => /^\s*[#%/;\\]+\s*:{3,}\s*$/.test(l));
+        const hint = spoiled === -1 ? '' : ` Line ${(nos[start + 1 + spoiled] ?? 0) + 1} doesn't close it, because of what is before its colons.`;
+        report(ctx, 'unclosed-directive', `This ${name} block has no closing ${dirOpenMatch[1]!} line.${hint}`, nos[start]);
       }
-      if (name === 'table') {
+      // A table that is never closed holds the rest of the document too.
+      // Read as a table, every line of that would be an error of its own,
+      // so it is read as any other directive: the one error is the line
+      // that opens it.
+      if (name === 'table' && end !== null) {
         out.push(renderTableDirective(innerLines, attrs, assets, formAnswers, definitions, ctx, nos[start], nos.slice(start + 1)));
         continue;
       }
@@ -1310,32 +1381,15 @@ function renderBlockLines(
     // section 4 calls for: "a document that holds one is not valid"
     // (`raw-html`) -- a block of HTML, or one in a line (renderInlines'
     // own step 5b), either one.
-    if (/^<!--/.test(line) || /^<\?/.test(line) || /^<![a-zA-Z]/.test(line) || /^<!\[CDATA\[/.test(line) || HTML_TAG_START_RE.test(line)) {
+    if (startsHtmlBlock(line)) {
       report(ctx, 'raw-html', RAW_HTML_MESSAGE, nos[start]);
       const htmlLines: string[] = [];
-      const consumeUntil = (closes: (l: string) => boolean) => {
-        while (i < lines.length) {
-          htmlLines.push(lines[i]!);
-          const done = closes(lines[i] ?? '');
-          i += 1;
-          if (done) return;
-        }
-      };
-      if (/^<!--/.test(line)) {
-        consumeUntil((l) => l.includes('-->'));
-      } else if (/^<\?/.test(line)) {
-        consumeUntil((l) => l.includes('?>'));
-      } else if (/^<!\[CDATA\[/.test(line)) {
-        consumeUntil((l) => l.includes(']]>'));
-      } else if (/^<![a-zA-Z]/.test(line)) {
-        consumeUntil((l) => l.includes('>'));
-      } else if (HTML_PRE_LIKE_RE.test(line)) {
-        consumeUntil((l) => /<\/(?:pre|script|style|textarea)>/i.test(l));
-      } else {
-        while (i < lines.length && (lines[i] ?? '').trim() !== '') {
-          htmlLines.push(lines[i]!);
-          i += 1;
-        }
+      const isLast = htmlBlockEnd(line);
+      while (i < lines.length && (isLast !== null || (lines[i] ?? '').trim() !== '')) {
+        const cur = lines[i] ?? '';
+        htmlLines.push(cur);
+        i += 1;
+        if (isLast?.(cur)) break;
       }
       out.push(`<pre class="pmd-html-block">${escapeHtml(htmlLines.join('\n'))}</pre>`);
       continue;

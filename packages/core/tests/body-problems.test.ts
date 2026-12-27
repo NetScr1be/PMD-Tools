@@ -27,6 +27,49 @@ describe('getBodyProblems: the line each problem is on (#22 follow-up)', () => {
     expect(problems(lines.join('\n'))).toEqual(expected);
   });
 
+  it.each<[string, string[], string[]]>([
+    ['a note', ['Text.', '', '::: note', 'more', '', '# A'], ['3 unclosed-directive']],
+    ['a table, and nothing else about what comes after it', ['::: table', ':: column {type=number}', '', '| A |', '|--|', '| 1 |', '', 'Text [a](#x).', '', '# X {#x}'], ['1 unclosed-directive']],
+    ['the outer of two', ['::: note', '::: box', 'text', ':::'], ['1 unclosed-directive']],
+    ['both of two', ['::: note', '::: box', 'text'], ['1 unclosed-directive', '2 unclosed-directive']],
+    ['a table before one that is closed', ['::: table', '| A |', '|--|', '| 1 |', '', '::: table', '| B |', '|--|', '| 1 | 2 |', ':::'], ['1 unclosed-directive', '9 bad-table']],
+    ['one in a list item, closed too far left', ['- ::: note', '  text', '', 'Text.'], ['1 unclosed-directive']],
+    ['one whose closing line is in a code block with no end', ['::: note', '```', 'x', ':::'], ['1 unclosed-directive', '2 unclosed-fence']],
+    ['one whose closing line is commented out', ['::: note', 'text', '#:::'], ['1 unclosed-directive']],
+  ])('reports a directive with no closing line on the line that opens it: %s', (_name, lines, expected) => {
+    expect(problems(lines.join('\n'))).toEqual(expected);
+  });
+
+  it.each<[string, string[]]>([
+    ['more colons outside than inside', [':::: note', '::: box', 'text', ':::', '::::']],
+    ['fewer colons to close than to open', [':::: note', 'text', ':::']],
+    ['an indented closing line', ['::: note', 'text', '   :::']],
+    ['colons in a code block', ['::: note', '```', ':::', '::: box', '```', ':::']],
+    ['a directive in a list item', ['::: note', '- ::: box', '  text', '  :::', '', '1. ```', '   :::', '   ```', ':::']],
+    ['a directive in a quote', ['::: note', '> ::: box', '> text', '> :::', ':::']],
+    ['a page break inside', ['::: note', ':: page-break', ':::']],
+    ['a name nobody knows', ['::: tabel', 'text', ':::']],
+  ])('has nothing to say about a directive that is closed: %s', (_name, lines) => {
+    expect(problems(lines.join('\n'))).toEqual([]);
+  });
+
+  it('names the closing line that is commented out', () => {
+    const [problem] = getBodyProblems('Text.\n\n::: table\n| A |\n|--|\n| 1 |\n#:::', new Map(), new Map());
+    expect(problem).toMatchObject({ code: 'unclosed-directive', line: 2 });
+    expect(problem!.message).toContain("Line 7 doesn't close it");
+  });
+
+  it('does not take a directive in a block of HTML for one', () => {
+    expect(problems(['::: note', '<!--', '::: box', '-->', ':::'].join('\n'))).toEqual(['2 raw-html']);
+  });
+
+  it('shows what an unclosed table holds, and the message at the top', () => {
+    const html = renderPmdBodyToHtml('::: table\n| A |\n|--|\n| 1 |\n\nLater text.', new Map());
+    expect(html).toContain('unclosed-directive: This table block has no closing ::: line. (line 1)');
+    expect(html).toContain('<td>1</td>');
+    expect(html).toContain('Later text.');
+  });
+
   it('counts lines hidden in code, links and hard breaks before the place', () => {
     expect(problems('`a\nb` [c\nd](https://x.example)  \ne\\\n<i>')).toEqual(['5 raw-html']);
     expect(problems('[a\n<i>](https://x.example)')).toEqual(['2 raw-html']);
@@ -69,7 +112,6 @@ describe('getBodyProblems: the line each problem is on (#22 follow-up)', () => {
       ['a stray # before the last row', 10, (l) => `#${l}`, 'bad-table'],
       ['a row attribute block with no closing brace', 10, (l) => l.slice(0, -1), 'bad-table'],
       ['a row attribute block with no pipe before it', 10, (l) => l.replace('| {', '{'), 'bad-table'],
-      ['a stray # before the closing line', 11, (l) => `#${l}`, 'bad-table'],
     ])('%s', (_name, at, change, code) => {
       const body = table.map((l, idx) => (idx === at - 1 ? change(l) : l)).join('\n');
       // The second of two equal names is the wrong one, a line further down.

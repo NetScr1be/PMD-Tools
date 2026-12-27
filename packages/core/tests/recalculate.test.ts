@@ -564,3 +564,20 @@ describe('#22 follow-up: rows and columns that do not line up', () => {
     expect(at(table([], 'No table here.'))).toEqual(['bad-table ::: table']);
   });
 });
+
+describe('where a table ends (#22 follow-up)', () => {
+  const table = (open: string, close: string): string[] => [open, ':: column {name=a type=number}', ':: column {name=b type=number is="a * 2"}', '', '| A | B |', '|--:|--:|', '| 2 | 5 |', close];
+
+  it('recalculates a table that fewer colons close than open, and one with an indented closing line', () => {
+    for (const lines of [table(':::: table', ':::'), table('::: table', '  :::')]) {
+      const result = recalculateBodyText(lines.join('\n'));
+      expect(result.ok && result.value).toContain('| 2 | 4 |');
+    }
+  });
+
+  it('leaves a table with no closing line alone, and still fixes the next one', () => {
+    const open = table('::: table', '');
+    const result = recalculateBodyText([...open, ...table('::: table', ':::')].join('\n'));
+    expect(result.ok && result.value).toBe([...open, ...table('::: table', ':::')].join('\n').replace(/\| 2 \| 5 \|(?![\s\S]*\| 2 \| 5 \|)/, '| 2 | 4 |'));
+  });
+});
