@@ -229,11 +229,11 @@ export class PmdView extends TextFileView {
         // than this list says, so naming "1 value" or a specific cell
         // would be a real, visible lie once Recalculate actually runs.
         const banner = root.createDiv({ cls: 'pmd-recalculate-banner' });
-        banner.createEl('span', { text: 'Some calculated values in this document are out of date.' });
+        banner.createSpan({ text: 'Some calculated values in this document are out of date.' });
         const actions = banner.createDiv({ cls: 'pmd-recalculate-actions' });
         const btn = actions.createEl('button', { text: 'Recalculate' });
         btn.addEventListener('click', () => this.recalculateFormulas());
-        actions.createEl('span', { cls: 'pmd-recalculate-hint', text: 'Recalculate updates every formula.' });
+        actions.createSpan({ cls: 'pmd-recalculate-hint', text: 'Recalculate updates every formula.' });
       }
 
       const host = root.createDiv({ cls: 'pmd-preview-host' });
