@@ -514,7 +514,7 @@ describe('#22 follow-up: rows and columns that do not line up', () => {
     ['a row with an extra cell', table([], '| A | B |', '|--|--|', '| 1 | 2 | 3 |'), 'Row 1 (&quot;1&quot;) has 3 cells, but the table has 2 columns.'],
     ['a header row with a missing cell', table([], '| A |', '|--|--|', '| 1 | 2 |'), 'Header row 1 (&quot;A&quot;) has 1 cell, but the table has 2 columns.'],
     ['too few column lines', table([':: column {name=a}'], '| A | B |', '|--|--|', '| 1 | 2 |'), 'There is 1 column line, but the table has 2 columns.'],
-    ['a blank line between rows', table([], '| A |', '|--|', '| 1 |', '', '| 2 |'), 'no blank line or text between its rows'],
+    ['a blank line between rows', table([], '| A |', '|--|', '| 1 |', '', '| 2 |'), 'cut off from the table by a blank line'],
     ['two captions', table([], 'One.', '', '| A |', '|--|', '| 1 |', '', 'Two.'), 'A table has one caption'],
     ['a formula on a header row', table([], '| A | {name=x}', '|--|', '| 1 |'), 'Header row 1 can&#39;t have &quot;name&quot;'],
   ])('reports %s as bad-table', (_name, body, message) => {

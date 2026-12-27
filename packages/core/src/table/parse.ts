@@ -56,6 +56,77 @@ function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? '' : 's'}`;
 }
 
+/** Whether a double quote in an attribute block's text is never closed. */
+function hasOpenQuote(attrText: string): boolean {
+  return (attrText.replace(/\\./g, '').split('"').length - 1) % 2 === 1;
+}
+
+const COLUMN_LINE_RE = /^::\s+column(?:\s+\{[^}]*\})?\s*$/;
+/** A line that was surely meant as a column line: "column" or a near miss after some colons, or two colons and an attribute block. */
+const COLUMN_ATTEMPT_RE = /^[^\w|{[]*(?:::+\s*col[a-z]*\b|:\s*column(?:\s|$))|^[^\w|{[]*::+\s*\w*\s*\{|^column\s*\{/i;
+
+/**
+ * The lines, of those after the leading column lines, that stop the table
+ * from being read as it was meant. Only those: a right line that a wrong one
+ * has pushed out of its place is not reported.
+ */
+function findMisplacedLines(lines: readonly string[], tableLineIdx: readonly number[]): TableError[] {
+  const errorAt = (sourceLine: number, message: string, code: TableErrorCode = 'bad-table'): TableError => ({ code, message, sourceLine });
+  const columnAttempts = lines.flatMap((l, j) => (COLUMN_ATTEMPT_RE.test(l.trim()) ? [j] : []));
+  const unreadable = columnAttempts.filter((j) => !COLUMN_LINE_RE.test(lines[j]!.trim()));
+  if (unreadable.length > 0) {
+    return unreadable.map((j) => errorAt(j, 'This column line can\'t be read. It is written like this: :: column {name=price type=number}', 'bad-column'));
+  }
+  if (columnAttempts.length > 0) {
+    return [errorAt(columnAttempts[0]!, 'Column lines come first in a table directive, before its table and its caption.')];
+  }
+
+  const isTableLine = new Set(tableLineIdx);
+  const first = tableLineIdx[0];
+  const last = tableLineIdx[tableLineIdx.length - 1];
+  const errors: TableError[] = [];
+  lines.forEach((l, j) => {
+    const text = l.trim();
+    if (text === '' || first === undefined || last === undefined) return;
+    if (isTableLine.has(j)) {
+      if (j > first && !isTableLine.has(j - 1) && lines[j - 1]!.trim() === '') {
+        errors.push(errorAt(j, 'This row is cut off from the table by a blank line above it.'));
+      }
+      return;
+    }
+    const isBetween = j > first && j < last;
+    const touchesTable = isTableLine.has(j - 1) || isTableLine.has(j + 1);
+    if (/^[^\w|]*:{3,}\s*$/.test(text)) {
+      errors.push(errorAt(j, 'This line doesn\'t close the table. A closing line holds only colons, at least as many as the opening line.'));
+    } else if (isBetween ? text.replace(/\\\|/g, '').includes('|') : touchesTable && /[^\\]\|\s*(?:\{.*\})?$/.test(text)) {
+      errors.push(errorAt(j, 'A table row starts with a pipe.'));
+    } else if (isBetween) {
+      errors.push(errorAt(j, 'This line is in the middle of the table, but it is not a row. A caption goes before the table or after it.'));
+    }
+  });
+  return errors;
+}
+
+/** Whether a row that isn't a delimiter row was meant as one: only delimiter characters, or at least half of its cells right. */
+function looksLikeDelimiter(line: string): boolean {
+  if (!line.includes('-')) return false;
+  const { cells } = splitTableRow(line);
+  return /^[|:\-\s]+$/.test(line) || cells.filter((c) => /^:?-+:?$/.test(c)).length * 2 >= cells.length;
+}
+
+/** What is wrong with the attribute block that a row was meant to end with, or null. Read as part of a cell, it would be reported as one. */
+function unreadableRowAttributes(line: string, cells: readonly string[]): string | null {
+  const lastCell = cells[cells.length - 1] ?? '';
+  if (line.trim().endsWith('|')) return null;
+  if (/^\{\s*(?:[#.]|\w+=)/.test(lastCell)) {
+    return "This row's attribute block can't be read. Check its quotes, and the brace that closes it.";
+  }
+  if (/\s\{[^{}]*=[^{}]*\}$/.test(lastCell)) {
+    return 'The attribute block of this row needs a pipe before it.';
+  }
+  return null;
+}
+
 /** Where a joined place's real content actually lives, within the same block (header rows, or body rows) as the place itself. */
 export interface JoinOwner {
   readonly ownerRow: number;
@@ -213,6 +284,9 @@ export function parseTableDirective(
     if (attrs.id) {
       errors.push({ code: 'bad-column', message: `A column line can't have an id: "#${attrs.id}".` });
     }
+    if (hasOpenQuote(colMatch[1] ?? '')) {
+      errors.push({ code: 'bad-column', message: 'A quote on this column line is never closed.' });
+    }
     for (const key of Object.keys(attrs.attrs)) {
       if (!COLUMN_ATTRS.includes(key)) {
         errors.push({ code: 'bad-column', message: `A column line has no "${key}" attribute.` });
@@ -268,21 +342,31 @@ export function parseTableDirective(
   for (let j = 0; j < remainingLines.length; j += 1) {
     if ((remainingLines[j] ?? '').trim().startsWith('|')) tableLineIdx.push(j);
   }
-  if (tableLineIdx.length < 2) {
+
+  // One mistyped line can make the rest of the table read as something it is
+  // not. So the lines that can't be what they look like are looked for first,
+  // and reported alone: an error about any other line would send the author
+  // to one that is right.
+  const misplaced = findMisplacedLines(remainingLines, tableLineIdx).map((e) => ({ ...e, sourceLine: i + e.sourceLine! }));
+  if (misplaced.length > 0) {
+    return { ok: false, errors: [...errors, ...misplaced] };
+  }
+
+  if (tableLineIdx.length === 0) {
     return { ok: false, errors: [...errors, { code: 'bad-table', message: 'A table directive must hold exactly one table.' }] };
   }
   const firstTableLine = tableLineIdx[0]!;
+  const lastTableLine = tableLineIdx[tableLineIdx.length - 1]!;
   const delimiterIdx = tableLineIdx.find((j) => isTableDelimiterLine(remainingLines[j] ?? ''));
   if (delimiterIdx === undefined || delimiterIdx === firstTableLine) {
-    return { ok: false, errors: [...errors, { code: 'bad-table', message: 'Table is missing its header delimiter row.' }] };
-  }
-
-  // The table's lines are one unbroken run: a blank line or text between two
-  // of them ends the table, and what follows is a second one.
-  const lastTableLine = tableLineIdx[tableLineIdx.length - 1]!;
-  if (lastTableLine - firstTableLine + 1 !== tableLineIdx.length) {
-    errors.push({ code: 'bad-table', message: 'A table directive must hold exactly one table, with no blank line or text between its rows.' });
-    return { ok: false, errors };
+    const attempt = tableLineIdx.find((j) => j !== delimiterIdx && looksLikeDelimiter(remainingLines[j]!));
+    const error: TableError =
+      delimiterIdx !== undefined
+        ? { code: 'bad-table', message: 'The table needs a header row above this delimiter row.', sourceLine: i + delimiterIdx }
+        : attempt !== undefined
+          ? { code: 'bad-table', message: "This delimiter row can't be read. Between pipes, each cell holds two or more hyphens, with a colon at either end or none, and the row ends with a pipe.", sourceLine: i + attempt }
+          : { code: 'bad-table', message: 'The table is missing the delimiter row under its header row, such as |--|--|.', sourceLine: i + firstTableLine };
+    return { ok: false, errors: [...errors, error] };
   }
 
   // SPEC.md §3.1: "Every row has the same number of cells as the delimiter
@@ -293,6 +377,13 @@ export function parseTableDirective(
   // cell to write to).
   const columnCount = splitTableRow(remainingLines[delimiterIdx]!).cells.length;
   const countErrors: TableError[] = [];
+  const rowCounts = new Set(tableLineIdx.filter((j) => j !== delimiterIdx).map((j) => splitTableRow(remainingLines[j]!).cells.length));
+  if (tableLineIdx.length > 2 && rowCounts.size === 1 && !rowCounts.has(columnCount)) {
+    // Every row agrees with the others: the delimiter row is the odd one out.
+    const [rowCount] = rowCounts;
+    const message = `The delimiter row has ${plural(columnCount, 'cell')}, but every other row has ${rowCount}.`;
+    return { ok: false, errors: [...errors, { code: 'bad-table', message, sourceLine: i + delimiterIdx }] };
+  }
   if (columns.length > 0 && columns.length !== columnCount) {
     countErrors.push({
       code: 'bad-table',
@@ -302,6 +393,11 @@ export function parseTableDirective(
   for (const j of tableLineIdx) {
     if (j === delimiterIdx) continue;
     const { cells } = splitTableRow(remainingLines[j]!);
+    const attrProblem = unreadableRowAttributes(remainingLines[j]!, cells);
+    if (attrProblem !== null) {
+      countErrors.push({ code: 'bad-table', message: attrProblem, sourceLine: i + j });
+      continue;
+    }
     if (cells.length === columnCount) continue;
     const isHeader = j < delimiterIdx;
     const rowNumber = isHeader ? j - firstTableLine + 1 : j - delimiterIdx;
@@ -314,6 +410,11 @@ export function parseTableDirective(
   }
   if (countErrors.length > 0) {
     return { ok: false, errors: [...errors, ...countErrors] };
+  }
+  // What a column's name and type should be is not known until its line is
+  // right, so nothing that depends on them is checked before that.
+  if (errors.length > 0) {
+    return { ok: false, errors };
   }
 
   const headerLineIdx = tableLineIdx.filter((j) => j < delimiterIdx);
@@ -378,6 +479,7 @@ export function parseTableDirective(
   const captionLines: string[] = [];
   let captionParagraphs = 0;
   let captionLine: number | null = null;
+  let secondCaption = 0;
   let inParagraph = false;
   remainingLines.forEach((l, j) => {
     const text = j >= firstTableLine && j <= lastTableLine ? '' : l.trim();
@@ -386,12 +488,13 @@ export function parseTableDirective(
       return;
     }
     if (!inParagraph) captionParagraphs += 1;
+    if (!inParagraph && captionParagraphs === 2) secondCaption = i + j;
     inParagraph = true;
     captionLine ??= i + j;
     captionLines.push(text);
   });
   if (captionParagraphs > 1) {
-    errors.push({ code: 'bad-table', message: 'A table has one caption: one paragraph, before the table or after it.' });
+    errors.push({ code: 'bad-table', message: 'A table has one caption: one paragraph, before the table or after it. This is a second one.', sourceLine: secondCaption });
   }
   const caption = captionLines.length > 0 ? captionLines.join(' ') : null;
 
@@ -428,7 +531,7 @@ export function parseTableDirective(
       seenForNames.add(forName);
       const colIdx = columns.findIndex((c) => c.name === forName);
       if (colIdx === -1 || columns[colIdx]!.type !== 'number') {
-        errors.push({ code: 'bad-formula', message: `Row ${rowIdx + 1}: "for" names "${forName}", which is not a number column.`, sourceLine: row.sourceLine });
+        errors.push({ code: 'bad-formula', message: `Row ${rowIdx + 1}: "for" names "${forName}", but ${colIdx === -1 ? 'no column has that name' : 'it is not a number column: its column line needs type=number'}.`, sourceLine: row.sourceLine });
         continue;
       }
       if (bodyJoins.has(`${rowIdx}:${colIdx}`)) {

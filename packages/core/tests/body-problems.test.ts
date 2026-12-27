@@ -38,6 +38,53 @@ describe('getBodyProblems: the line each problem is on (#22 follow-up)', () => {
     expect(problems(['- a', '', '  ::: table', '  | A | B |', '  |--|--|', '  | 1 |', '  :::'].join('\n'))).toEqual(['6 bad-table']);
   });
 
+  describe('one mistake in a table is reported once, on the line that has it', () => {
+    const table = [
+      '::: table',
+      ':: column {name=item}',
+      ':: column {name=qty type=number}',
+      ':: column {name=net type=number is="qty * 2"}',
+      '',
+      '| Item | Qty | Net |',
+      '|:--|--:|--:|',
+      '| A | 2 | 4 |',
+      '| B | 3 | 6 |',
+      '| Total | 5 | 10 | {name=total is="sum(above)" for="qty net"}',
+      ':::',
+    ];
+    it.each<[string, number, (line: string) => string, string]>([
+      ['a stray # before a column line', 2, (l) => `#${l}`, 'bad-column'],
+      ['one colon before a column line', 3, (l) => l.slice(1), 'bad-column'],
+      ['no space after the colons', 3, (l) => l.replace(':: ', '::'), 'bad-column'],
+      ['a misspelt column line', 3, (l) => l.replace('column', 'colum'), 'bad-column'],
+      ['a column line with no closing brace', 3, (l) => l.slice(0, -1), 'bad-column'],
+      ['a column line with an open quote', 4, (l) => l.replace('2"', '2'), 'bad-column'],
+      ['a second column of the same name', 2, (l) => l.replace('item', 'qty'), 'bad-column'],
+      ['a header row with no first pipe', 6, (l) => l.slice(2), 'bad-table'],
+      ['a delimiter row with no first pipe', 7, (l) => l.slice(1), 'bad-table'],
+      ['a delimiter row with a letter in it', 7, () => '|:--|--:|-x|', 'bad-table'],
+      ['a delimiter row with a missing cell', 7, () => '|:--|--:|', 'bad-table'],
+      ['a row with no first pipe', 8, (l) => l.slice(2), 'bad-table'],
+      ['a stray # before a row', 9, (l) => `#${l}`, 'bad-table'],
+      ['a stray # before the last row', 10, (l) => `#${l}`, 'bad-table'],
+      ['a row attribute block with no closing brace', 10, (l) => l.slice(0, -1), 'bad-table'],
+      ['a row attribute block with no pipe before it', 10, (l) => l.replace('| {', '{'), 'bad-table'],
+      ['a stray # before the closing line', 11, (l) => `#${l}`, 'bad-table'],
+    ])('%s', (_name, at, change, code) => {
+      const body = table.map((l, idx) => (idx === at - 1 ? change(l) : l)).join('\n');
+      // The second of two equal names is the wrong one, a line further down.
+      const line = body.includes('{name=qty}') ? at + 1 : at;
+      expect(problems(body)).toEqual([`${line} ${code}`]);
+    });
+
+    it('leaves captions that only look a little like one of these alone', () => {
+      for (const caption of [':color[Red]{.k} rows are late.', 'By column: net | gross', 'Note: column totals.', '# 3 | x']) {
+        expect(problems([...table.slice(0, -1), caption, ':::'].join('\n'))).toEqual([]);
+        expect(problems([...table.slice(0, -1), '', caption, ':::'].join('\n'))).toEqual([]);
+      }
+    });
+  });
+
   it('puts a wrong form answer on its field, and one with no field on no line', () => {
     expect(problems('A\n:check{name=ok}', { ok: 'maybe', gone: 'x' })).toEqual(['2 bad-form', '- bad-form']);
   });

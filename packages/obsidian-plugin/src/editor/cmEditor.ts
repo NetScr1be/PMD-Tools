@@ -20,6 +20,7 @@ import {
   EditorView,
   highlightActiveLine,
   highlightActiveLineGutter,
+  hoverTooltip,
   keymap,
   lineNumbers,
 } from '@codemirror/view';
@@ -58,6 +59,14 @@ function buildTheme(fontSizeRem: number): ReturnType<typeof EditorView.theme> {
       caretColor: 'var(--text-normal)',
       padding: '0.5rem 0',
     },
+    // drawSelection() hides the browser's own caret and selection and draws
+    // these instead, in colours made for a light background.
+    '.cm-cursor, .cm-dropCursor': {
+      borderLeft: '2px solid var(--text-normal)',
+    },
+    '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground': {
+      background: 'var(--text-selection)',
+    },
     '.cm-gutters': {
       backgroundColor: 'var(--background-secondary)',
       color: 'var(--text-faint)',
@@ -74,6 +83,16 @@ function buildTheme(fontSizeRem: number): ReturnType<typeof EditorView.theme> {
       textDecorationSkipInk: 'none',
       textUnderlineOffset: '3px',
     },
+    '.cm-tooltip.pmd-problem-tooltip': {
+      maxWidth: '32rem',
+      padding: '0.4rem 0.6rem',
+      border: '1px solid var(--text-error)',
+      borderRadius: '4px',
+      backgroundColor: 'var(--background-primary)',
+      color: 'var(--text-normal)',
+      fontSize: '0.85rem',
+      whiteSpace: 'pre-line',
+    },
     '&.cm-focused': {
       outline: 'none',
     },
@@ -86,7 +105,7 @@ export interface EditorProblem {
   readonly message: string;
 }
 
-/** Underlines the lines `findProblems` names, and checks again after every edit. */
+/** Underlines the lines `findProblems` names, checks again after every edit, and says what is wrong when the pointer rests on one. */
 function underlineProblems(findProblems: (text: string) => readonly EditorProblem[]): Extension {
   const build = (doc: Text): DecorationSet => {
     const messagesByLine = new Map<number, string[]>();
@@ -99,15 +118,38 @@ function underlineProblems(findProblems: (text: string) => readonly EditorProble
       const { from, to, text } = doc.line(index + 1);
       const start = from + text.length - text.trimStart().length;
       if (start >= to) return []; // CodeMirror rejects an empty mark.
-      return [Decoration.mark({ class: 'pmd-invalid-line', attributes: { title: messages.join('\n') } }).range(start, to)];
+      return [Decoration.mark({ class: 'pmd-invalid-line', message: messages.join('\n') }).range(start, to)];
     });
     return Decoration.set(marks, true);
   };
-  return StateField.define<DecorationSet>({
+  const field = StateField.define<DecorationSet>({
     create: (state) => build(state.doc),
     update: (marks, tr) => (tr.docChanged ? build(tr.state.doc) : marks),
-    provide: (field) => EditorView.decorations.from(field),
+    provide: (self) => EditorView.decorations.from(self),
   });
+  // Not a `title` attribute: the browser shows one only when it chooses to,
+  // which was once per line and then not again.
+  const tooltip = hoverTooltip(
+    (view, pos) => {
+      const found: Array<{ from: number; to: number; message: string }> = [];
+      view.state.field(field).between(pos, pos, (from, to, mark) => {
+        found.push({ from, to, message: (mark.spec as { message: string }).message });
+      });
+      const problem = found[0];
+      if (!problem) return null;
+      return {
+        pos: problem.from,
+        end: problem.to,
+        above: true,
+        create: () => {
+          const dom = createDiv({ cls: 'pmd-problem-tooltip', text: problem.message });
+          return { dom };
+        },
+      };
+    },
+    { hoverTime: 200, hideOnChange: true },
+  );
+  return [field, tooltip];
 }
 
 /**
