@@ -1011,8 +1011,9 @@ function renderTableDirective(
   const attrHtml = formatHtmlAttrs(directiveAttrs);
 
   if (!parsed.ok) {
-    reportInPlace(parsed.errors);
-    const items = parsed.errors.map((e: TableError) => `<li>${escapeHtml(e.code)}: ${escapeHtml(e.message)}</li>`).join('');
+    const errors = [...parsed.errors].sort((a, b) => (a.sourceLine ?? -1) - (b.sourceLine ?? -1));
+    reportInPlace(errors);
+    const items = errors.map((e: TableError) => `<li>${escapeHtml(e.code)}: ${escapeHtml(e.message)}</li>`).join('');
     return `<div data-pmd-directive="table" data-pmd-invalid="true"${attrHtml}><ul class="pmd-table-errors">${items}</ul></div>`;
   }
 

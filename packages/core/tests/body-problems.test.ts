@@ -119,6 +119,41 @@ describe('getBodyProblems: the line each problem is on (#22 follow-up)', () => {
       expect(problems(body)).toEqual([`${line} ${code}`]);
     });
 
+    // Patrick's beta.3 test: with a column line commented out, a missing cell
+    // further down went unreported.
+    const replaced = (changes: Record<number, string>): string => table.map((l, idx) => changes[idx + 1] ?? l).join('\n');
+    const brokenColumns: Array<[string, number, string]> = [
+      ['commented out', 2, '<!-- :: column {name=item} -->'],
+      ['with a #', 2, '#:: column {name=item}'],
+      ['misspelt', 3, ':: colum {name=qty type=number}'],
+      ['of no type', 3, ':: column {name=qty type=numbr}'],
+      ['with no brace', 4, ':: column {name=net type=number is="qty * 2"'],
+    ];
+    const brokenRows: Array<[string, number, string]> = [
+      ['with no last cell', 9, '| B | 3 |'],
+      ['with no first cell', 9, '| 3 | 6 |'],
+      ['with no first pipe', 9, 'B | 3 | 6 |'],
+      ['with an extra cell', 8, '| A | 2 | 4 | 5 |'],
+      ['with a name no row can have', 9, '| B | 3 | 6 | {name=B!}'],
+      ['with "is" but no "for"', 10, '| Total | 5 | 10 | {name=total is="sum(above)"}'],
+    ];
+    it.each(brokenColumns.flatMap(([col, colLine, colText]) => brokenRows.map(([row, rowLine, rowText]) => [col, row, colLine, colText, rowLine, rowText] as const)))(
+      'reports both a column line %s and a row %s, and nothing else',
+      (_col, _row, colLine, colText, rowLine, rowText) => {
+        expect(problems(replaced({ [colLine]: colText, [rowLine]: rowText })).map((p) => p.split(' ')[0])).toEqual([`${colLine}`, `${rowLine}`]);
+      },
+    );
+
+    it('reports two broken rows, and a broken cell in a third', () => {
+      expect(problems(replaced({ 8: '| A | 2 |', 9: 'B | 3 | 6 |', 10: '| Total | five | 10 | {name=total is="sum(above)" for="qty net"}' }))).toEqual(['8 bad-table', '9 bad-table', '10 bad-cell']);
+    });
+
+    it('checks the rows under a broken header row or delimiter row', () => {
+      expect(problems(replaced({ 6: 'Item | Qty | Net |', 9: '| B | 3 |' }))).toEqual(['6 bad-table', '9 bad-table']);
+      expect(problems(replaced({ 7: '|:--|--:|-x|', 9: '| B | 3 |' }))).toEqual(['7 bad-table', '9 bad-table']);
+      expect(problems(replaced({ 7: '|:--|--:|', 9: '| B | 3 |' }))).toEqual(['7 bad-table', '9 bad-table']);
+    });
+
     it('leaves captions that only look a little like one of these alone', () => {
       for (const caption of [':color[Red]{.k} rows are late.', 'By column: net | gross', 'Note: column totals.', '# 3 | x']) {
         expect(problems([...table.slice(0, -1), caption, ':::'].join('\n'))).toEqual([]);

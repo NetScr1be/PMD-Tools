@@ -65,6 +65,8 @@ const COLUMN_LINE_RE = /^::\s+column(?:\s+\{[^}]*\})?\s*$/;
 /** A line that was surely meant as a column line: "column" or a near miss after some colons, or two colons and an attribute block. */
 const COLUMN_ATTEMPT_RE = /^[^\w|{[]*(?:::+\s*col[a-z]*\b|:\s*column(?:\s|$))|^[^\w|{[]*::+\s*\w*\s*\{|^column\s*\{/i;
 
+const UNREADABLE_COLUMN_MESSAGE = "This column line can't be read. It is written like this: :: column {name=price type=number}";
+
 /**
  * The lines, of those after the leading column lines, that stop the table
  * from being read as it was meant. Only those: a right line that a wrong one
@@ -74,20 +76,17 @@ function findMisplacedLines(lines: readonly string[], tableLineIdx: readonly num
   const errorAt = (sourceLine: number, message: string, code: TableErrorCode = 'bad-table'): TableError => ({ code, message, sourceLine });
   const columnAttempts = lines.flatMap((l, j) => (COLUMN_ATTEMPT_RE.test(l.trim()) ? [j] : []));
   const unreadable = columnAttempts.filter((j) => !COLUMN_LINE_RE.test(lines[j]!.trim()));
-  if (unreadable.length > 0) {
-    return unreadable.map((j) => errorAt(j, 'This column line can\'t be read. It is written like this: :: column {name=price type=number}', 'bad-column'));
-  }
-  if (columnAttempts.length > 0) {
-    return [errorAt(columnAttempts[0]!, 'Column lines come first in a table directive, before its table and its caption.')];
+  const errors: TableError[] = unreadable.map((j) => errorAt(j, UNREADABLE_COLUMN_MESSAGE, 'bad-column'));
+  if (unreadable.length === 0 && columnAttempts.length > 0) {
+    errors.push(errorAt(columnAttempts[0]!, 'Column lines come first in a table directive, before its table and its caption.'));
   }
 
   const isTableLine = new Set(tableLineIdx);
   const first = tableLineIdx[0];
   const last = tableLineIdx[tableLineIdx.length - 1];
-  const errors: TableError[] = [];
   lines.forEach((l, j) => {
     const text = l.trim();
-    if (text === '' || first === undefined || last === undefined) return;
+    if (text === '' || first === undefined || last === undefined || columnAttempts.includes(j)) return;
     if (isTableLine.has(j)) {
       if (j > first && !isTableLine.has(j - 1) && lines[j - 1]!.trim() === '') {
         errors.push(errorAt(j, 'This row is cut off from the table by a blank line above it.'));
@@ -266,6 +265,9 @@ export function parseTableDirective(
   const errors: TableError[] = [];
   const columns: ColumnSpec[] = [];
   const seenColumnNames = new Set<string>();
+  /** For each of `columns`, whether its line has no error, so that its cells can be checked against it. */
+  const readableColumns: boolean[] = [];
+  let hasUnreadableColumn = false;
 
   let i = 0;
   const lines = innerLines.map((l) => l);
@@ -278,7 +280,17 @@ export function parseTableDirective(
       continue;
     }
     const colMatch = /^::\s+column(?:\s+\{([^}]*)\})?\s*$/.exec(trimmed);
-    if (!colMatch) break;
+    if (!colMatch) {
+      if (!COLUMN_ATTEMPT_RE.test(trimmed)) break;
+      // It keeps its place among the columns, so that the lines after it
+      // still stand for the columns the author meant.
+      errors.push({ code: 'bad-column', message: UNREADABLE_COLUMN_MESSAGE, sourceLine: i });
+      columns.push({ name: null, type: 'text', decimals: 0, unit: null, formula: null });
+      readableColumns.push(false);
+      hasUnreadableColumn = true;
+      i += 1;
+      continue;
+    }
     const attrs = parseAttributes(colMatch[1] ?? '');
     const errorsBefore = errors.length;
     if (attrs.id) {
@@ -332,6 +344,7 @@ export function parseTableDirective(
       errors.push({ code: 'bad-column', message: `Column "${name ?? '?'}" sets "is" but is not a number column.` });
     }
     columns.push({ name, type, decimals, unit, formula });
+    readableColumns.push(errors.length === errorsBefore);
     for (let e = errorsBefore; e < errors.length; e += 1) errors[e] = { ...errors[e]!, sourceLine: i };
     i += 1;
   }
@@ -344,29 +357,32 @@ export function parseTableDirective(
   }
 
   // One mistyped line can make the rest of the table read as something it is
-  // not. So the lines that can't be what they look like are looked for first,
-  // and reported alone: an error about any other line would send the author
-  // to one that is right.
+  // not. So the lines that can't be what they look like are looked for first.
+  // From here on, a check runs only if what it needs was read: a second
+  // mistake is reported with the first, but not what the first one causes,
+  // which would send the author to a line that is right.
   const misplaced = findMisplacedLines(remainingLines, tableLineIdx).map((e) => ({ ...e, sourceLine: i + e.sourceLine! }));
-  if (misplaced.length > 0) {
-    return { ok: false, errors: [...errors, ...misplaced] };
-  }
+  let hasColumnErrors = errors.length > 0 || misplaced.some((e) => e.code === 'bad-column');
+  errors.push(...misplaced);
 
   if (tableLineIdx.length === 0) {
+    if (misplaced.length > 0) return { ok: false, errors };
     return { ok: false, errors: [...errors, { code: 'bad-table', message: 'A table directive must hold exactly one table.' }] };
   }
   const firstTableLine = tableLineIdx[0]!;
   const lastTableLine = tableLineIdx[tableLineIdx.length - 1]!;
-  const delimiterIdx = tableLineIdx.find((j) => isTableDelimiterLine(remainingLines[j] ?? ''));
-  if (delimiterIdx === undefined || delimiterIdx === firstTableLine) {
-    const attempt = tableLineIdx.find((j) => j !== delimiterIdx && looksLikeDelimiter(remainingLines[j]!));
-    const error: TableError =
-      delimiterIdx !== undefined
-        ? { code: 'bad-table', message: 'The table needs a header row above this delimiter row.', sourceLine: i + delimiterIdx }
-        : attempt !== undefined
-          ? { code: 'bad-table', message: "This delimiter row can't be read. Between pipes, each cell holds two or more hyphens, with a colon at either end or none, and the row ends with a pipe.", sourceLine: i + attempt }
-          : { code: 'bad-table', message: 'The table is missing the delimiter row under its header row, such as |--|--|.', sourceLine: i + firstTableLine };
-    return { ok: false, errors: [...errors, error] };
+  const readableDelimiter = tableLineIdx.find((j) => isTableDelimiterLine(remainingLines[j] ?? ''));
+  const delimiterIdx = readableDelimiter ?? tableLineIdx.find((j) => looksLikeDelimiter(remainingLines[j]!));
+  if (delimiterIdx === undefined) {
+    if (misplaced.length === 0) {
+      errors.push({ code: 'bad-table', message: 'The table is missing the delimiter row under its header row, such as |--|--|.', sourceLine: i + firstTableLine });
+    }
+    return { ok: false, errors };
+  }
+  if (readableDelimiter === undefined) {
+    errors.push({ code: 'bad-table', message: "This delimiter row can't be read. Between pipes, each cell holds two or more hyphens, with a colon at either end or none, and the row ends with a pipe.", sourceLine: i + delimiterIdx });
+  } else if (delimiterIdx === firstTableLine && misplaced.length === 0) {
+    errors.push({ code: 'bad-table', message: 'The table needs a header row above this delimiter row.', sourceLine: i + delimiterIdx });
   }
 
   // SPEC.md §3.1: "Every row has the same number of cells as the delimiter
@@ -375,17 +391,24 @@ export function parseTableDirective(
   // would describe the side effect, not the cause (#22 follow-up: a total row
   // with a missing cell only ever said `wrong-value`, and Recalculate had no
   // cell to write to).
-  const columnCount = splitTableRow(remainingLines[delimiterIdx]!).cells.length;
-  const countErrors: TableError[] = [];
-  const rowCounts = new Set(tableLineIdx.filter((j) => j !== delimiterIdx).map((j) => splitTableRow(remainingLines[j]!).cells.length));
-  if (tableLineIdx.length > 2 && rowCounts.size === 1 && !rowCounts.has(columnCount)) {
-    // Every row agrees with the others: the delimiter row is the odd one out.
-    const [rowCount] = rowCounts;
-    const message = `The delimiter row has ${plural(columnCount, 'cell')}, but every other row has ${rowCount}.`;
-    return { ok: false, errors: [...errors, { code: 'bad-table', message, sourceLine: i + delimiterIdx }] };
+  const delimiterCount = splitTableRow(remainingLines[delimiterIdx]!).cells.length;
+  const rowCounts = tableLineIdx.filter((j) => j !== delimiterIdx).map((j) => splitTableRow(remainingLines[j]!).cells.length);
+  // The delimiter row is the odd one out if every other row agrees on
+  // another count, or if more of the rows and the column lines do than agree
+  // with it.
+  const columnLineCount = columns.length > 0 && !hasUnreadableColumn ? [columns.length] : [];
+  const votesFor = (count: number): number => [delimiterCount, ...columnLineCount, ...rowCounts].filter((c) => c === count).length;
+  const otherCount = rowCounts.find((c) => c !== delimiterCount && (votesFor(c) > votesFor(delimiterCount) || (rowCounts.length > 1 && rowCounts.every((o) => o === c))));
+  const columnCount = otherCount ?? delimiterCount;
+  if (otherCount !== undefined && readableDelimiter !== undefined) {
+    const subject = rowCounts.every((c) => c === otherCount) ? 'every other row has' : 'most other rows have';
+    errors.push({ code: 'bad-table', message: `The delimiter row has ${plural(delimiterCount, 'cell')}, but ${subject} ${otherCount}.`, sourceLine: i + delimiterIdx });
   }
-  if (columns.length > 0 && columns.length !== columnCount) {
-    countErrors.push({
+  /** The lines of the rows whose cells can't be told apart. */
+  const unreadableRows = new Set<number>();
+  if (columns.length > 0 && columns.length !== columnCount && !hasUnreadableColumn && misplaced.length === 0) {
+    hasColumnErrors = true;
+    errors.push({
       code: 'bad-table',
       message: `There ${columns.length === 1 ? 'is 1 column line' : `are ${columns.length} column lines`}, but the table has ${plural(columnCount, 'column')}. Give every column a line, or none.`,
     });
@@ -395,27 +418,23 @@ export function parseTableDirective(
     const { cells } = splitTableRow(remainingLines[j]!);
     const attrProblem = unreadableRowAttributes(remainingLines[j]!, cells);
     if (attrProblem !== null) {
-      countErrors.push({ code: 'bad-table', message: attrProblem, sourceLine: i + j });
+      errors.push({ code: 'bad-table', message: attrProblem, sourceLine: i + j });
+      unreadableRows.add(j);
       continue;
     }
     if (cells.length === columnCount) continue;
     const isHeader = j < delimiterIdx;
     const rowNumber = isHeader ? j - firstTableLine + 1 : j - delimiterIdx;
     const label = cells[0] ? ` ("${cells[0]}")` : '';
-    countErrors.push({
+    unreadableRows.add(j);
+    errors.push({
       code: 'bad-table',
       message: `${isHeader ? 'Header row' : 'Row'} ${rowNumber}${label} has ${plural(cells.length, 'cell')}, but the table has ${plural(columnCount, 'column')}.`,
       sourceLine: i + j,
     });
   }
-  if (countErrors.length > 0) {
-    return { ok: false, errors: [...errors, ...countErrors] };
-  }
-  // What a column's name and type should be is not known until its line is
-  // right, so nothing that depends on them is checked before that.
-  if (errors.length > 0) {
-    return { ok: false, errors };
-  }
+  /** Whether every row was read, so that what depends on all of them can be checked. */
+  const hasAllRows = misplaced.length === 0 && unreadableRows.size === 0;
 
   const headerLineIdx = tableLineIdx.filter((j) => j < delimiterIdx);
   for (const j of headerLineIdx) {
@@ -427,7 +446,8 @@ export function parseTableDirective(
     }
   }
   const headerRows = headerLineIdx.map((j) => splitTableRow(remainingLines[j]!).cells);
-  const headerJoins = resolveJoins(headerRows, headerLineIdx.map((j) => i + j), errors);
+  // Joins look at the rows above and below, so without all the rows nothing is said about them.
+  const headerJoins = hasAllRows ? resolveJoins(headerRows, headerLineIdx.map((j) => i + j), errors) : new Map<string, JoinOwner>();
 
   // Real bug found 2026-12-27: `isTableDelimiterLine` only ever located the
   // delimiter row -- nothing read the alignment colons (`:--`/`--:`/`:-:`)
@@ -454,22 +474,23 @@ export function parseTableDirective(
     // `innerLines` `parseTableDirective` itself was given.
     return { cells, name, formula, for: forNames, id: rowAttrs.id ?? null, sourceLine: i + j };
   });
-  const bodyJoins = resolveJoins(
-    rows.map((r) => r.cells),
-    rows.map((r) => r.sourceLine),
-    errors,
-  );
+  const bodyJoins = hasAllRows
+    ? resolveJoins(
+        rows.map((r) => r.cells),
+        rows.map((r) => r.sourceLine),
+        errors,
+      )
+    : new Map<string, JoinOwner>();
 
   // `header-columns`: the directive's own attribute, not a column's. Bounded
   // by the table's actual physical width, not `columns.length` -- a table
   // may have no `:: column` lines at all and still have real columns.
-  const physicalColumnCount = headerRows[0]?.length ?? rows[0]?.cells.length ?? 0;
   const headerColumnsRaw = directiveAttrs['header-columns'];
   let headerColumns = 0;
   if (headerColumnsRaw !== undefined) {
     const n = Number(headerColumnsRaw);
-    if (!Number.isInteger(n) || n < 0 || n > physicalColumnCount) {
-      errors.push({ code: 'bad-table', message: `"header-columns" must be a whole number from 0 to the number of columns (${physicalColumnCount}): "${headerColumnsRaw}".` });
+    if (!Number.isInteger(n) || n < 0 || n > columnCount) {
+      errors.push({ code: 'bad-table', message: `"header-columns" must be a whole number from 0 to the number of columns (${columnCount}): "${headerColumnsRaw}".` });
     } else {
       headerColumns = n;
     }
@@ -493,7 +514,7 @@ export function parseTableDirective(
     captionLine ??= i + j;
     captionLines.push(text);
   });
-  if (captionParagraphs > 1) {
+  if (captionParagraphs > 1 && misplaced.length === 0) {
     errors.push({ code: 'bad-table', message: 'A table has one caption: one paragraph, before the table or after it. This is a second one.', sourceLine: secondCaption });
   }
   const caption = captionLines.length > 0 ? captionLines.join(' ') : null;
@@ -519,38 +540,41 @@ export function parseTableDirective(
       return;
     }
     if (row.formula === null || row.for === null) {
-      errors.push({ code: 'bad-formula', message: `Row ${rowIdx + 1}: "is" and "for" must be given together.`, sourceLine: row.sourceLine });
+      errors.push({ code: 'bad-formula', message: `Row ${row.sourceLine - i - delimiterIdx}: "is" and "for" must be given together.`, sourceLine: row.sourceLine });
       return;
     }
     const seenForNames = new Set<string>();
     for (const forName of row.for) {
       if (seenForNames.has(forName)) {
-        errors.push({ code: 'bad-formula', message: `Row ${rowIdx + 1}: "for" names "${forName}" more than once.`, sourceLine: row.sourceLine });
+        errors.push({ code: 'bad-formula', message: `Row ${row.sourceLine - i - delimiterIdx}: "for" names "${forName}" more than once.`, sourceLine: row.sourceLine });
         continue;
       }
       seenForNames.add(forName);
+      if (hasColumnErrors) continue; // the name it gives may be the one that couldn't be read.
       const colIdx = columns.findIndex((c) => c.name === forName);
       if (colIdx === -1 || columns[colIdx]!.type !== 'number') {
-        errors.push({ code: 'bad-formula', message: `Row ${rowIdx + 1}: "for" names "${forName}", but ${colIdx === -1 ? 'no column has that name' : 'it is not a number column: its column line needs type=number'}.`, sourceLine: row.sourceLine });
+        errors.push({ code: 'bad-formula', message: `Row ${row.sourceLine - i - delimiterIdx}: "for" names "${forName}", but ${colIdx === -1 ? 'no column has that name' : 'it is not a number column: its column line needs type=number'}.`, sourceLine: row.sourceLine });
         continue;
       }
       if (bodyJoins.has(`${rowIdx}:${colIdx}`)) {
-        errors.push({ code: 'bad-formula', message: `Row ${rowIdx + 1}: "for" names "${forName}", whose cell in this row is joined to another.`, sourceLine: row.sourceLine });
+        errors.push({ code: 'bad-formula', message: `Row ${row.sourceLine - i - delimiterIdx}: "for" names "${forName}", whose cell in this row is joined to another.`, sourceLine: row.sourceLine });
       }
     }
   });
 
   // 4. Typed-cell literal validation -- skipped for a joined place, which
   // holds no text/number/date of its own (SPEC.md §3.5, "Types and formulas").
-  if (columns.length > 0) {
+  if (columns.length === columnCount) {
     rows.forEach((row, rowIdx) => {
+      if (unreadableRows.has(row.sourceLine - i)) return;
       columns.forEach((col, colIdx) => {
-        if (bodyJoins.has(`${rowIdx}:${colIdx}`)) return;
+        if (!readableColumns[colIdx] || bodyJoins.has(`${rowIdx}:${colIdx}`)) return;
         const cell = row.cells[colIdx] ?? '';
+        if (!hasAllRows && (cell === '<' || cell === '^')) return;
         const valid =
           col.type === 'number' ? isValidNumberCell(cell, col.decimals) : col.type === 'date' ? isValidDateCell(cell) : true;
         if (!valid) {
-          errors.push({ code: 'bad-cell', message: `Row ${rowIdx + 1}, column "${col.name ?? colIdx + 1}": "${cell}" is not a valid ${col.type} cell.`, sourceLine: row.sourceLine });
+          errors.push({ code: 'bad-cell', message: `Row ${row.sourceLine - i - delimiterIdx}, column "${col.name ?? colIdx + 1}": "${cell}" is not a valid ${col.type} cell.`, sourceLine: row.sourceLine });
         }
       });
     });
