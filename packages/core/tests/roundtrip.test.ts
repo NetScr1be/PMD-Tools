@@ -246,8 +246,8 @@ describe('Gate G-01 & G-06: Lossless Round-Trip & Unhandled Passthrough', () => 
     }
   });
 
-  it('REQ-CORE-05: a malformed %PMD:form section falls back to opaque/preserved instead of failing the whole document (real regression -- samples/pmd-protocol-tour.pmd predates real form parsing and has placeholder JSON content)', () => {
-    const raw = fs.readFileSync(path.resolve('samples/pmd-protocol-tour.pmd'), 'utf8');
+  it('REQ-CORE-05: a malformed %PMD:form section falls back to opaque/preserved instead of failing the whole document (real regression -- the first tour document predated real form parsing and had JSON there)', () => {
+    const raw = '%PMD-0.1\n%PMD:meta\ntitle: T\n%PMD:body\nText\n%PMD:form\n{"schemaVersion":"0.1","fields":[]}\n%PMD:end\n';
     const parsed = parseDocument(raw);
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
