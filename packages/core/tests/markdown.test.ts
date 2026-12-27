@@ -217,6 +217,87 @@ describe('Reference-style links and definitions (SPEC.md §3, upstream c1f6f0d)'
   });
 });
 
+describe('Short link styles: [name] and [name][] (SPEC.md §3.3)', () => {
+  const Z = '\n\n# Z {#z}\n\n[z]: #z\n';
+  const LINK = '<a href="#z" rel="noopener noreferrer">z</a>';
+  const INVALID = 'data-pmd-invalid="true"';
+
+  it('[name] and [name][] are links, and count as naming the definition', () => {
+    for (const ref of ['[z]', '[z][]']) {
+      const html = renderPmdBodyToHtml(`See ${ref}.${Z}`);
+      expect(html).toContain(`See ${LINK}.`);
+      expect(html).not.toContain(INVALID);
+    }
+  });
+
+  it('![name] and ![name][] are images', () => {
+    const assets = new Map([['c', { mediaType: 'image/png', dataUrl: 'data:image/png;base64,AA==' }]] as const);
+    for (const ref of ['![Chart]', '![Chart][]']) {
+      const html = renderPmdBodyToHtml(`${ref}\n\n[chart]: asset:c`, assets);
+      expect(html).toBe('<p><img src="data:image/png;base64,AA==" alt="Chart" /></p>');
+    }
+  });
+
+  it('a short link to an id that does not exist is unknown-id', () => {
+    const html = renderPmdBodyToHtml('[z]\n\n[z]: #nowhere');
+    expect(html).toContain('unknown-id');
+    expect(html).not.toContain('unused-definition');
+  });
+
+  it('a definition that nothing names is still unused-definition', () => {
+    expect(renderPmdBodyToHtml(`Text.${Z}`)).toContain('unused-definition');
+  });
+
+  it('brackets that name no definition stay text', () => {
+    const html = renderPmdBodyToHtml(`[1], a[i][j], [], [ ] and [z].${Z}`);
+    expect(html).toContain(`[1], a[i][j], [], [ ] and ${LINK}.`);
+  });
+
+  it('escaped brackets, code and a target in parentheses do not name the definition', () => {
+    for (const text of ['\\[z\\]', '`[z]`', '[z](https://example.org/)']) {
+      expect(renderPmdBodyToHtml(text + Z)).toContain('unused-definition');
+    }
+  });
+
+  it('[a][b] is text if b has no definition, though a has one', () => {
+    const html = renderPmdBodyToHtml(`[z][ghost]${Z}`);
+    expect(html).toContain('<p>[z][ghost]</p>');
+    expect(html).toContain('unused-definition');
+  });
+
+  it('the content of an inline directive is not a name, but may hold a short link', () => {
+    const plain = renderPmdBodyToHtml(`:mark[z]${Z}`);
+    expect(plain).toContain('<mark>z</mark>');
+    expect(plain).toContain('unused-definition');
+    const nested = renderPmdBodyToHtml(`:mark[see [z]]${Z}`);
+    expect(nested).toContain(`<mark>see ${LINK}</mark>`);
+    expect(nested).not.toContain(INVALID);
+    // 10:30[z] starts no directive, so its bracket is a link.
+    expect(renderPmdBodyToHtml(`10:30[z]${Z}`)).toContain(`10:30${LINK}`);
+  });
+
+  it('a task list box is a box though a definition has the name x, and [x][] is a link', () => {
+    const def = '\n\n# X {#x}\n\n[x]: #x\n';
+    const box = renderPmdBodyToHtml(`- [x] done${def}`);
+    expect(box).toContain('[x] done');
+    expect(box).toContain('unused-definition');
+    expect(renderPmdBodyToHtml(`- [x][] link${def}`)).toContain('<a href="#x"');
+  });
+
+  it('names match across line ends, spaces, code, escapes and character references', () => {
+    for (const [use, def] of [
+      ['[the\nspec]', '[The  Spec]'],
+      ['[`npm i`]', '[`npm i`]'],
+      ['[a\\*]', '[a\\*]'],
+      ['[R&amp;D]', '[R&amp;D]'],
+    ]) {
+      const html = renderPmdBodyToHtml(`${use}\n\n${def}: https://example.org/`);
+      expect(html).toContain('<a href="https://example.org/"');
+      expect(html).not.toContain(INVALID);
+    }
+  });
+});
+
 describe('Block-level CommonMark conformance (SPEC.md §3.1) -- indentation/content-start rework', () => {
   it('a thematic break is also ***/___ , not just ---, and never a list item (upstream e32f490/51dc04d)', () => {
     expect(renderPmdBodyToHtml('***')).toContain('<hr />');

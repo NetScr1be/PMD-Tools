@@ -78,6 +78,12 @@ interface RenderContext {
   readonly errors: Set<MarkdownValidityCode>;
   readonly usedDefinitionNames: Set<string>;
   readonly tokens: string[];
+  /**
+   * The source text of the tokens that stand for characters or code, not
+   * for a link or an image: a definition's name is compared as written
+   * (SPEC.md §3.1), so `[a\*]` and [`x`] need it back.
+   */
+  readonly tokenSources: Map<number, string>;
   /** SPEC.md §4 "Ids": every heading/directive/table-row id seen so far, across the whole body. */
   readonly seenIds: Set<string>;
   /**
@@ -103,6 +109,7 @@ function newRenderContext(): RenderContext {
     errors: new Set(),
     usedDefinitionNames: new Set(),
     tokens: [],
+    tokenSources: new Map(),
     seenIds: new Set(),
     fieldNames: new Map(),
     referencedIds: new Set(),
@@ -153,6 +160,17 @@ function decodeCharacterReferences(text: string): string {
 }
 
 /**
+ * The form in which two definition names are compared (SPEC.md §3.1): the
+ * case of letters and the kind and number of spaces between words don't
+ * count. Character references are decoded because `renderInlines` has
+ * already decoded them in the text it looks names up from. Empty for a
+ * name that holds only spaces, which names nothing.
+ */
+function normalizeDefinitionName(raw: string): string {
+  return decodeCharacterReferences(raw).replace(/[ \t\n]+/g, ' ').trim().toLowerCase().toUpperCase();
+}
+
+/**
  * Collects `[name]: target "title"` definitions from the body and returns
  * it with definition lines removed (SPEC.md §3: "It is no block of the
  * document, and nothing of it is shown"). Names are matched case-
@@ -188,8 +206,8 @@ function collectLinkDefinitions(
     }
     if (atParagraphStart) {
       const m = DEFINITION_LINE_RE.exec(line);
-      if (m) {
-        const name = m[1]!.toLowerCase();
+      const name = m ? normalizeDefinitionName(m[1]!) : '';
+      if (m && name !== '') {
         if (!definitions.has(name)) {
           definitions.set(name, { target: m[2]!, title: m[3] ?? null });
         } else {
@@ -374,17 +392,18 @@ function renderInlines(
   definitions: ReadonlyMap<string, LinkDefinition> = new Map(),
   ctx: RenderContext = newRenderContext(),
 ): string {
-  const stash = (html: string): string => {
+  const stash = (html: string, source?: string): string => {
     const idx = ctx.tokens.length;
     ctx.tokens.push(html);
+    if (source !== undefined) ctx.tokenSources.set(idx, source);
     return `\u0000TOK${idx}\u0000`;
   };
 
   // 1. Protect code spans first (highest precedence in SPEC.md §3.3). A
   // line end inside a code span is a space, and the spaces before it stay
   // (upstream 55a46c5) -- not dropped, and not left as a raw newline.
-  let work = text.replace(/(`+)([\s\S]*?)\1/g, (_m, _ticks: string, code: string) => {
-    return stash(`<code>${escapeHtml(code.replace(/\n/g, ' '))}</code>`);
+  let work = text.replace(/(`+)([\s\S]*?)\1/g, (full, _ticks: string, code: string) => {
+    return stash(`<code>${escapeHtml(code.replace(/\n/g, ' '))}</code>`, full);
   });
 
   // 1b. Named/numeric character references, read in text and in targets,
@@ -396,14 +415,14 @@ function renderInlines(
   // an escaped delimiter like `\*` can never be misread as real markup by
   // the emphasis/link/image passes below it -- a real bug this fixes:
   // `\*not emphasis\*` previously still became `<em>`, backslashes and all.
-  work = work.replace(/\\([!-/:-@[-`{-~])/g, (_m, ch: string) => stash(escapeHtml(ch)));
+  work = work.replace(/\\([!-/:-@[-`{-~])/g, (full, ch: string) => stash(escapeHtml(ch), full));
 
   // 2. Hard breaks: a backslash, or two or more spaces, at the end of a
   // line that is not the last of its block (upstream 55a46c5) -- a line
   // with no following "\n" (the block's last line) naturally never
   // matches either pattern, since both require a real line end to consume.
-  work = work.replace(/\\\n/g, () => stash('<br />'));
-  work = work.replace(/ {2,}\n/g, () => stash('<br />'));
+  work = work.replace(/\\\n/g, (full) => stash('<br />', full));
+  work = work.replace(/ {2,}\n/g, (full) => stash('<br />', full));
 
   // 3. Images: ![alt](asset:<id>), target written as-is, between <angle
   // brackets> (which may hold spaces), or empty (SPEC.md §3.3, upstream
@@ -473,43 +492,9 @@ function renderInlines(
     return stash(`<a href="mailto:${escapeHtml(email)}" rel="noopener noreferrer">${escapeHtml(email)}</a>`);
   });
 
-  // 4b. Reference-style images and links: ![alt][name] / [text][name],
-  // resolved against collectLinkDefinitions' map (SPEC.md §3). Only the
-  // full form is handled -- not the collapsed ([text][]) or shortcut
-  // ([text] alone) reference forms, which risk false-positives on
-  // ordinary bracketed text and aren't demonstrated in any real sample.
-  // Both label and name exclude "[" too, same reasoning as step 3/4
-  // above. A name actually resolved against a real definition is recorded
-  // in `ctx.usedDefinitionNames`, so `renderPmdBodyToHtml` can flag any
-  // definition nothing named (`unused-definition`, upstream c1f6f0d).
-  work = work.replace(/!\[([^[\]]*)\]\[([^[\]]+)\]/g, (full, alt: string, name: string) => {
-    const def = definitions.get(name.toLowerCase());
-    if (!def) return full;
-    ctx.usedDefinitionNames.add(name.toLowerCase());
-    if (def.target.startsWith('asset:')) {
-      const assetId = def.target.slice('asset:'.length);
-      const resolved = assets.get(assetId);
-      if (resolved && resolved.mediaType.startsWith('image/')) {
-        return stash(`<img src="${resolved.dataUrl}" alt="${escapeHtml(alt)}" />`);
-      }
-      return stash(`<span class="pmd-missing-asset">[missing asset: ${escapeHtml(assetId)}]</span>`);
-    }
-    return stash(`<span class="pmd-blocked-image">[external image blocked: ${escapeHtml(alt)}]</span>`);
-  });
-  work = work.replace(/\[([^[\]]+)\]\[([^[\]]+)\]/g, (full, label: string, name: string) => {
-    const def = definitions.get(name.toLowerCase());
-    if (!def) return full;
-    ctx.usedDefinitionNames.add(name.toLowerCase());
-    const renderedLabel = renderInlines(label, assets, formAnswers, definitions, ctx);
-    if (isSafeLinkTarget(def.target)) {
-      if (def.target.startsWith('#')) {
-        ctx.referencedIds.add(def.target.slice(1));
-      }
-      const titleAttr = def.title ? ` title="${escapeHtml(def.title)}"` : '';
-      return stash(`<a href="${escapeHtml(def.target)}"${titleAttr} rel="noopener noreferrer">${renderedLabel}</a>`);
-    }
-    return stash(`<span class="pmd-link-text">${renderedLabel}</span>`);
-  });
+  // 4b. Images and links by reference: [text][name], [name][] and [name],
+  // and the same three after a "!" (SPEC.md §3.3).
+  work = renderReferences(work, assets, formAnswers, definitions, ctx, stash);
 
   // 5. Inline directives: :name[content]{attrs}, :name[content], :name{attrs}
   work = work.replace(
@@ -650,6 +635,101 @@ function renderInlines(
   // chosen at line 167 precisely because it cannot appear in real markdown text.
   // eslint-disable-next-line no-control-regex -- intentional sentinel, not an accidental control char
   return work.replace(/\u0000TOK(\d+)\u0000/g, (_m, idxStr: string) => ctx.tokens[Number(idxStr)] ?? '');
+}
+
+/** The end of a `:name` that starts an inline directive, so the bracket after it holds the directive's content. */
+const DIRECTIVE_NAME_BEFORE_BRACKET_RE = /(?:^|[^a-zA-Z0-9:]):[a-z][a-z0-9-]*$/;
+
+/**
+ * Resolves images and links by reference (SPEC.md §3.3): `[text][name]`,
+ * `[name][]` and `[name]`, each also after a "!". Brackets that name no
+ * definition stay as text. A scan from left to right rather than one
+ * replace per form, because what a bracket is depends on what follows it:
+ * in `[a][b]` with no definition of `b`, `[a]` is text even if `a` has one,
+ * while `[b]` may still be the text of `[b][c]`.
+ *
+ * Every name resolved is recorded in `ctx.usedDefinitionNames`, so
+ * `renderPmdBodyToHtml` can flag a definition nothing names.
+ */
+function renderReferences(
+  text: string,
+  assets: ReadonlyMap<string, ResolvedAsset>,
+  formAnswers: ReadonlyMap<string, string>,
+  definitions: ReadonlyMap<string, LinkDefinition>,
+  ctx: RenderContext,
+  stash: (html: string) => string,
+): string {
+  if (definitions.size === 0) return text;
+
+  // The name a bracket's content gives, or null if it can't be one: it is
+  // blank, or it holds a link or an image, whose brackets no name has.
+  const nameOf = (content: string): string | null => {
+    let isName = true;
+    // eslint-disable-next-line no-control-regex -- the stash sentinel, see renderInlines
+    const source = content.replace(/\u0000TOK(\d+)\u0000/g, (_m, idx: string) => {
+      const tokenSource = ctx.tokenSources.get(Number(idx));
+      if (tokenSource === undefined) isName = false;
+      return tokenSource ?? '';
+    });
+    const name = normalizeDefinitionName(source);
+    return isName && name !== '' ? name : null;
+  };
+
+  const bracketRe = /(!?)\[([^[\]]*)\](?:\[([^[\]]*)\])?/g;
+  let out = '';
+  let pos = 0;
+  for (let m = bracketRe.exec(text); m !== null; m = bracketRe.exec(text)) {
+    const [full, bang, content, second] = m as unknown as [string, string, string, string | undefined];
+    const firstLength = bang.length + content.length + 2;
+
+    if (bang === '' && DIRECTIVE_NAME_BEFORE_BRACKET_RE.test(text.slice(0, m.index))) {
+      bracketRe.lastIndex = m.index + firstLength;
+      continue;
+    }
+
+    const secondName = second === undefined ? null : nameOf(second);
+    const name = secondName ?? nameOf(content);
+    const def = name === null ? undefined : definitions.get(name);
+    if (name === null || def === undefined) {
+      // Text. What follows it is looked at again on its own.
+      bracketRe.lastIndex = m.index + firstLength;
+      continue;
+    }
+
+    ctx.usedDefinitionNames.add(name);
+    const end = m.index + (secondName !== null || second === '' ? full.length : firstLength);
+    out += text.slice(pos, m.index) + stash(
+      bang === '!'
+        ? referencedImageHtml(content, def, assets)
+        : referencedLinkHtml(renderInlines(content, assets, formAnswers, definitions, ctx), def, ctx),
+    );
+    pos = end;
+    bracketRe.lastIndex = end;
+  }
+  return out + text.slice(pos);
+}
+
+function referencedImageHtml(alt: string, def: LinkDefinition, assets: ReadonlyMap<string, ResolvedAsset>): string {
+  if (!def.target.startsWith('asset:')) {
+    return `<span class="pmd-blocked-image">[external image blocked: ${escapeHtml(alt)}]</span>`;
+  }
+  const assetId = def.target.slice('asset:'.length);
+  const resolved = assets.get(assetId);
+  if (resolved && resolved.mediaType.startsWith('image/')) {
+    return `<img src="${resolved.dataUrl}" alt="${escapeHtml(alt)}" />`;
+  }
+  return `<span class="pmd-missing-asset">[missing asset: ${escapeHtml(assetId)}]</span>`;
+}
+
+function referencedLinkHtml(renderedLabel: string, def: LinkDefinition, ctx: RenderContext): string {
+  if (!isSafeLinkTarget(def.target)) {
+    return `<span class="pmd-link-text">${renderedLabel}</span>`;
+  }
+  if (def.target.startsWith('#')) {
+    ctx.referencedIds.add(def.target.slice(1));
+  }
+  const titleAttr = def.title ? ` title="${escapeHtml(def.title)}"` : '';
+  return `<a href="${escapeHtml(def.target)}"${titleAttr} rel="noopener noreferrer">${renderedLabel}</a>`;
 }
 
 /**
@@ -1258,7 +1338,9 @@ function renderBlockLines(
           itemHasOpenParagraph = false;
         } else {
           contentStartCol = markerWidth + Math.min(spacesAfter.length, 4);
-          itemLines.push(firstContent);
+          // A task list box is read before a link is (SPEC.md §3.1): the
+          // backslash keeps `[x]` text though a definition has the name `x`.
+          itemLines.push(/^\[[xX]\](?:[ \t]|$)/.test(firstContent) ? `\\${firstContent}` : firstContent);
           itemHasOpenParagraph = !startsNonParagraphBlock(firstContent);
         }
         i += 1;
