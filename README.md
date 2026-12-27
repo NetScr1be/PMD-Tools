@@ -42,6 +42,6 @@ No Obsidian, no install, no account -- open a `.pmd` file straight from the brow
 2. Use **Open .pmd** / **Export .pmd** to load and save files from your device.
 3. Switch between the same **Author**, **Basic Preview**, and **Raw Container** modes as the Obsidian plugin.
 
-The web editor checks documents and saves form answers too. It doesn't have the Recalculate button or the red underlines yet ([#44](https://github.com/NetScr1be/PMD-Tools/issues/44)).
+The web editor does everything in the list above too. It opens with a short tour that you can try things out in.
 
 It's a real installable PWA (offline-first once loaded, no server round-trip to read or edit a file) -- source lives in [`pmd-pwa-editor`](https://github.com/NetScr1be/pmd-pwa-editor), vendored here as a git submodule (`packages/pwa-editor`).
