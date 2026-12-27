@@ -80,9 +80,9 @@ function buildTheme(fontSizeRem: number): ReturnType<typeof EditorView.theme> {
   });
 }
 
-/** A problem to underline: its 0-based line, and the text to show when the pointer rests on it. */
+/** A problem to underline: its 0-based line, or null if it is on none, and the text to show when the pointer rests on it. */
 export interface EditorProblem {
-  readonly line: number;
+  readonly line: number | null;
   readonly message: string;
 }
 
@@ -91,6 +91,7 @@ function underlineProblems(findProblems: (text: string) => readonly EditorProble
   const build = (doc: Text): DecorationSet => {
     const messagesByLine = new Map<number, string[]>();
     for (const { line, message } of findProblems(doc.toString())) {
+      if (line === null) continue;
       messagesByLine.set(line, [...(messagesByLine.get(line) ?? []), message]);
     }
     const marks = [...messagesByLine].flatMap(([index, messages]) => {

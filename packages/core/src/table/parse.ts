@@ -73,6 +73,9 @@ export interface ParsedTable {
   readonly headerColumns: number;
   readonly rows: TableDataRow[];
   readonly caption: string | null;
+  /** The source line, as `TableDataRow.sourceLine` counts, of each header row, and of the caption's first line. */
+  readonly headerLines: readonly number[];
+  readonly captionLine: number | null;
   /** Keyed `"row:col"` (0-based, within `headerRows`). A place present here is not itself a cell; `headerRows[row][col]` still holds its raw `<`/`^` text. */
   readonly headerJoins: ReadonlyMap<string, JoinOwner>;
   /** Keyed `"row:col"` (0-based, within `rows`). */
@@ -374,6 +377,7 @@ export function parseTableDirective(
   // Caption: one paragraph, before the table or after it (outside the table-line range).
   const captionLines: string[] = [];
   let captionParagraphs = 0;
+  let captionLine: number | null = null;
   let inParagraph = false;
   remainingLines.forEach((l, j) => {
     const text = j >= firstTableLine && j <= lastTableLine ? '' : l.trim();
@@ -383,6 +387,7 @@ export function parseTableDirective(
     }
     if (!inParagraph) captionParagraphs += 1;
     inParagraph = true;
+    captionLine ??= i + j;
     captionLines.push(text);
   });
   if (captionParagraphs > 1) {
@@ -451,7 +456,7 @@ export function parseTableDirective(
   if (errors.length > 0) {
     return { ok: false, errors };
   }
-  return { ok: true, value: { columns, headerRows, headerColumns, rows, caption, headerJoins, bodyJoins, columnAlign } };
+  return { ok: true, value: { columns, headerRows, headerColumns, rows, caption, headerLines: headerLineIdx.map((j) => i + j), captionLine, headerJoins, bodyJoins, columnAlign } };
 }
 
 /** Builds a FormulaTableModel backed by a ParsedTable's exact cell values. */

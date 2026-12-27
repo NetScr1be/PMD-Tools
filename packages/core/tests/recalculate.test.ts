@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { renderPmdBodyToHtml } from '../src/render/markdown.js';
-import { getBodyFormulaMismatches, getBodyTableErrors, recalculateBodyText } from '../src/table/recalculate.js';
+import { getBodyProblems, renderPmdBodyToHtml } from '../src/render/markdown.js';
+import { getBodyFormulaMismatches, recalculateBodyText } from '../src/table/recalculate.js';
 
 /** PMD-Tools#22's own reported fixture: voltage changed, current/power now stale. */
 const VOLTAGE_TABLE = `::: table
@@ -555,8 +555,8 @@ describe('#22 follow-up: rows and columns that do not line up', () => {
   it('gives the body line of each table error, and the opening line for one about the whole table', () => {
     const body = ['Intro.', '', invoice('| Total | 6 | 15.00 | 26.00 |')].join('\n');
     const lines = body.split('\n');
-    const at = (text: string): string[] => getBodyTableErrors(text).map((e) => `${e.code} ${text.split('\n')[e.line]}`);
-    expect(getBodyTableErrors(body).map((e) => lines[e.line])).toEqual(['| Total | 6 | 15.00 | 26.00 |']);
+    const at = (text: string): string[] => getBodyProblems(text).map((e) => `${e.code} ${text.split('\n')[e.line!]}`);
+    expect(getBodyProblems(body).map((e) => lines[e.line!])).toEqual(['| Total | 6 | 15.00 | 26.00 |']);
     expect(at(invoice('| Total | 6 | 1.00 | 0.50 | 26.00 |'))).toEqual(['wrong-value | Total | 6 | 1.00 | 0.50 | 26.00 |']);
     expect(at(table([':: column {name=a decimals=2}'], '| A |', '|--|', '| 1 |'))).toEqual(['bad-column :: column {name=a decimals=2}']);
     expect(at(table([':: column {name=a type=number}'], '| A |', '|--|', '| x |'))).toEqual(['bad-cell | x |']);

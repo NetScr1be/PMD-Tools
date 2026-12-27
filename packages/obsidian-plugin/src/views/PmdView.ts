@@ -12,9 +12,10 @@ import { Notice, TextFileView, type WorkspaceLeaf } from 'obsidian';
 import {
   createLogger,
   getBodyFormulaMismatches,
-  getBodyTableErrors,
+  getBodyProblems,
   parseDocument,
   recalculateBodyText,
+  resolveAssets,
   serializeDocument,
   updateBodySection,
   updateFormSection,
@@ -392,6 +393,12 @@ export class PmdView extends TextFileView {
     const bodyText = typeof bodySection?.parsedData === 'string' ? bodySection.parsedData : '';
     const bodyHost = pane.createDiv({ cls: 'pmd-body-textarea' });
     const bodyErrorEl = pane.createDiv({ cls: 'pmd-body-edit-error' });
+    // Neither can change while Author mode is open, and decoding the assets
+    // (a note's fonts are some) is too slow to repeat for every key pressed.
+    const resolved = resolveAssets(doc);
+    const assets = resolved.ok ? resolved.value : undefined;
+    const form = doc.sections.find((s) => s.kind === 'form')?.parsedData;
+    const answers = new Map(form && typeof form === 'object' && !Array.isArray(form) ? Object.entries(form as Record<string, string>) : []);
     this.bodyEditor = createPmdCodeMirrorEditor(bodyHost, bodyText, (normalized) => {
       if (!this.parsedDoc) return;
       const res = updateBodySection(this.parsedDoc, normalized);
@@ -405,6 +412,6 @@ export class PmdView extends TextFileView {
         // unescaped "%PMD:" line looked like edits randomly reverting).
         bodyErrorEl.setText(`Not saved: ${res.error.message}`);
       }
-    }, undefined, getBodyTableErrors);
+    }, undefined, (text) => getBodyProblems(text, assets, answers));
   }
 }

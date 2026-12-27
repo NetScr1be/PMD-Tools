@@ -7,7 +7,7 @@
 
 import { resolveAssets, type ResolvedAsset } from '../assets/resolver.js';
 import type { PmdDocument, PmdWarningCode } from '../ast/types.js';
-import { checkTableFormulas, colSpanOf, parseTableDirective, rowSpanOf, type ColumnAlign, type ParsedTable, type TableError } from '../table/parse.js';
+import { checkTableFormulas, colSpanOf, parseTableDirective, rowSpanOf, type ColumnAlign, type ParsedTable, type TableError, type TableErrorCode } from '../table/parse.js';
 
 export interface ParsedAttributes {
   readonly id?: string;
@@ -31,6 +31,7 @@ const EVENT_ATTR_RE = /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
 interface LinkDefinition {
   readonly target: string;
   readonly title: string | null;
+  readonly line: number;
 }
 
 const DEFINITION_LINE_RE = /^\[([^\]]+)\]:\s*(\S+)(?:\s+"([^"]*)")?\s*$/;
@@ -59,7 +60,18 @@ export type MarkdownValidityCode =
   | 'bad-field'
   | 'bad-form'
   | 'duplicate-id'
-  | 'unknown-id';
+  | 'unknown-id'
+  | 'unknown-asset'
+  | 'external-image'
+  | 'relative-link';
+
+/** One reason the body is not valid, and where. */
+export interface BodyProblem {
+  readonly code: MarkdownValidityCode | TableErrorCode;
+  readonly message: string;
+  /** 0-based line of the body text, or null for a problem that is on none, such as a form answer with no field. */
+  readonly line: number | null;
+}
 
 /**
  * Mutable state threaded through a single render pass: body validity
@@ -75,7 +87,11 @@ export type MarkdownValidityCode =
  * link/image test, not assumed away.
  */
 interface RenderContext {
-  readonly errors: Set<MarkdownValidityCode>;
+  readonly problems: BodyProblem[];
+  /** The problems the preview shows beside their table, not at the top. */
+  readonly shownInPlace: Set<BodyProblem>;
+  /** How many line ends the source of a token holds, if any: a token hides them from a count of the lines before a place. */
+  readonly tokenLineEnds: Map<number, number>;
   readonly usedDefinitionNames: Set<string>;
   readonly tokens: string[];
   /**
@@ -92,7 +108,7 @@ interface RenderContext {
    * 'field' | 'check' | 'choice'; `values` is populated only for a
    * 'choice' group, tracking which values that group has already used.
    */
-  readonly fieldNames: Map<string, { kind: string; values?: Set<string> }>;
+  readonly fieldNames: Map<string, { kind: string; line: number | null; values?: Set<string> }>;
   /**
    * SPEC.md §4 "Internal links"/"Page references": every `#id` link target
    * and every `page` directive's `of` value, collected during the render
@@ -101,19 +117,27 @@ interface RenderContext {
    * forward to an id that hasn't been seen yet at the point the link
    * itself is rendered.
    */
-  readonly referencedIds: Set<string>;
+  readonly referencedIds: Array<{ readonly id: string; readonly line: number | null }>;
 }
 
 function newRenderContext(): RenderContext {
   return {
-    errors: new Set(),
+    problems: [],
+    shownInPlace: new Set(),
+    tokenLineEnds: new Map(),
     usedDefinitionNames: new Set(),
     tokens: [],
     tokenSources: new Map(),
     seenIds: new Set(),
     fieldNames: new Map(),
-    referencedIds: new Set(),
+    referencedIds: [],
   };
+}
+
+function report(ctx: RenderContext, code: BodyProblem['code'], message: string, line: number | null | undefined): BodyProblem {
+  const problem = { code, message, line: line ?? null };
+  ctx.problems.push(problem);
+  return problem;
 }
 
 /**
@@ -190,18 +214,22 @@ function normalizeDefinitionName(raw: string): string {
  */
 function collectLinkDefinitions(
   lines: readonly string[],
-  errors: Set<MarkdownValidityCode>,
+  ctx: RenderContext,
 ): {
   readonly definitions: ReadonlyMap<string, LinkDefinition>;
   readonly lines: readonly string[];
+  /** For each of `lines`, its line in the body. */
+  readonly nos: readonly number[];
 } {
   const definitions = new Map<string, LinkDefinition>();
   const outLines: string[] = [];
+  const nos: number[] = [];
   let atParagraphStart = true;
-  for (const line of lines) {
+  for (const [no, line] of lines.entries()) {
     if (line.trim() === '') {
       atParagraphStart = true;
       outLines.push(line);
+      nos.push(no);
       continue;
     }
     if (atParagraphStart) {
@@ -209,17 +237,18 @@ function collectLinkDefinitions(
       const name = m ? normalizeDefinitionName(m[1]!) : '';
       if (m && name !== '') {
         if (!definitions.has(name)) {
-          definitions.set(name, { target: m[2]!, title: m[3] ?? null });
+          definitions.set(name, { target: m[2]!, title: m[3] ?? null, line: no });
         } else {
-          errors.add('duplicate-definition');
+          report(ctx, 'duplicate-definition', `"[${m[1]!}]" already has a definition. Only the first one counts.`, no);
         }
         continue; // a run of consecutive definition lines are each their own definition.
       }
     }
     atParagraphStart = false;
     outLines.push(line);
+    nos.push(no);
   }
-  return { definitions, lines: outLines };
+  return { definitions, lines: outLines, nos };
 }
 
 /**
@@ -341,16 +370,16 @@ const VALID_LANG_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{1,8})*$/;
  * called from table-row rendering too, where threading one through would
  * touch far more than this validity check needs.
  */
-function checkAttrValidity(parsed: ParsedAttributes, ctx: RenderContext): void {
+function checkAttrValidity(parsed: ParsedAttributes, ctx: RenderContext, line: number | null | undefined): void {
   if (parsed.id) {
     if (ctx.seenIds.has(parsed.id)) {
-      ctx.errors.add('duplicate-id');
+      report(ctx, 'duplicate-id', `The id "${parsed.id}" is already used.`, line);
     } else {
       ctx.seenIds.add(parsed.id);
     }
   }
   if (parsed.attrs['lang'] && !VALID_LANG_RE.test(parsed.attrs['lang'])) {
-    ctx.errors.add('bad-attribute');
+    report(ctx, 'bad-attribute', `"${parsed.attrs['lang']}" is not a language tag.`, line);
   }
 }
 
@@ -382,6 +411,32 @@ function isSafeLinkTarget(target: string): boolean {
   return /^(?:https?:|mailto:)/i.test(target);
 }
 
+/** SPEC.md §4 "Images"/"Assets": an image is an asset, and one the file has. */
+function checkImageTarget(target: string, assets: ReadonlyMap<string, ResolvedAsset>, ctx: RenderContext, line: number | null | undefined): void {
+  if (!target.startsWith('asset:')) {
+    report(ctx, 'external-image', `An image must be an asset of this file, not "${target}".`, line);
+  } else if (!assets.has(target.slice('asset:'.length))) {
+    report(ctx, 'unknown-asset', `This file has no asset "${target.slice('asset:'.length)}".`, line);
+  }
+}
+
+/** SPEC.md §4 "Other links": a target that is no `#id` has a URL scheme. */
+function checkLinkTarget(target: string, ctx: RenderContext, line: number | null | undefined): void {
+  if (!target.startsWith('#') && !/^[a-z][a-z0-9+.-]*:/i.test(target)) {
+    report(ctx, 'relative-link', `The link target "${target}" needs a scheme such as https:, or a # and an id.`, line);
+  }
+}
+
+const RAW_HTML_MESSAGE = 'A document holds no HTML. To show it as text, put a backslash before the <.';
+
+/** How many line ends `text` stands for, those inside its tokens included. */
+function countLineEnds(text: string, ctx: RenderContext): number {
+  let count = text.split('\n').length - 1;
+  // eslint-disable-next-line no-control-regex -- the stash sentinel, see renderInlines
+  for (const m of text.matchAll(/\u0000TOK(\d+)\u0000/g)) count += ctx.tokenLineEnds.get(Number(m[1])) ?? 0;
+  return count;
+}
+
 /**
  * Renders PMD 0.1 inline Markdown syntax into escaped/sanitized HTML.
  */
@@ -391,12 +446,21 @@ function renderInlines(
   formAnswers: ReadonlyMap<string, string>,
   definitions: ReadonlyMap<string, LinkDefinition> = new Map(),
   ctx: RenderContext = newRenderContext(),
+  /** The body line of each line of `text`. */
+  nos: readonly number[] = [],
 ): string {
-  const stash = (html: string, source?: string): string => {
+  const stash = (html: string, source?: string, consumed = source): string => {
     const idx = ctx.tokens.length;
     ctx.tokens.push(html);
     if (source !== undefined) ctx.tokenSources.set(idx, source);
+    if (consumed !== undefined) ctx.tokenLineEnds.set(idx, countLineEnds(consumed, ctx));
     return `\u0000TOK${idx}\u0000`;
+  };
+
+  // The body lines from the one that holds the character at `offset` of `whole`.
+  const linesFrom = (whole: string, offset: number): readonly number[] => {
+    if (nos.length < 2) return nos;
+    return nos.slice(Math.min(countLineEnds(whole.slice(0, offset), ctx), nos.length - 1));
   };
 
   // 1. Protect code spans first (highest precedence in SPEC.md §3.3). A
@@ -442,17 +506,18 @@ function renderInlines(
   const TARGET_AND_TITLE = /(?:<([^<>\n]*)>|([^)\s]*))(?:\s+"([^"]*)")?/.source;
   work = work.replace(
     new RegExp(`!\\[([^\\[\\]]*)\\]\\(${TARGET_AND_TITLE}\\)`, 'g'),
-    (_m, alt: string, angleTarget: string | undefined, plainTarget: string | undefined) => {
+    (full, alt: string, angleTarget: string | undefined, plainTarget: string | undefined, _title: string | undefined, offset: number, whole: string) => {
       const target = angleTarget ?? plainTarget ?? '';
+      checkImageTarget(target, assets, ctx, linesFrom(whole, offset)[0]);
       if (target.startsWith('asset:')) {
         const assetId = target.slice('asset:'.length);
         const resolved = assets.get(assetId);
         if (resolved && resolved.mediaType.startsWith('image/')) {
-          return stash(`<img src="${resolved.dataUrl}" alt="${escapeHtml(alt)}" />`);
+          return stash(`<img src="${resolved.dataUrl}" alt="${escapeHtml(alt)}" />`, undefined, full);
         }
-        return stash(`<span class="pmd-missing-asset">[missing asset: ${escapeHtml(assetId)}]</span>`);
+        return stash(`<span class="pmd-missing-asset">[missing asset: ${escapeHtml(assetId)}]</span>`, undefined, full);
       }
-      return stash(`<span class="pmd-blocked-image">[external image blocked: ${escapeHtml(alt)}]</span>`);
+      return stash(`<span class="pmd-blocked-image">[external image blocked: ${escapeHtml(alt)}]</span>`, undefined, full);
     },
   );
 
@@ -466,20 +531,22 @@ function renderInlines(
   // stash sentinel by the image pass above, so it poses no conflict.
   work = work.replace(
     new RegExp(`\\[([^\\[\\]]+)\\]\\(${TARGET_AND_TITLE}\\)`, 'g'),
-    (_m, label: string, angleTarget: string | undefined, plainTarget: string | undefined, title: string | undefined) => {
+    (full, label: string, angleTarget: string | undefined, plainTarget: string | undefined, title: string | undefined, offset: number, whole: string) => {
       const target = angleTarget ?? plainTarget ?? '';
-      const renderedLabel = renderInlines(label, assets, formAnswers, definitions, ctx);
+      const at = linesFrom(whole, offset);
+      const renderedLabel = renderInlines(label, assets, formAnswers, definitions, ctx, at);
+      checkLinkTarget(target, ctx, at[0]);
       if (isSafeLinkTarget(target)) {
         // SPEC.md §4 "Internal links": every #id target names an id in
         // the body (unknown-id) -- recorded here, checked later once the
         // whole body has rendered (a link may point forward).
         if (target.startsWith('#')) {
-          ctx.referencedIds.add(target.slice(1));
+          ctx.referencedIds.push({ id: target.slice(1), line: at[0] ?? null });
         }
         const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
-        return stash(`<a href="${escapeHtml(target)}"${titleAttr} rel="noopener noreferrer">${renderedLabel}</a>`);
+        return stash(`<a href="${escapeHtml(target)}"${titleAttr} rel="noopener noreferrer">${renderedLabel}</a>`, undefined, full);
       }
-      return stash(`<span class="pmd-link-text">${renderedLabel}</span>`);
+      return stash(`<span class="pmd-link-text">${renderedLabel}</span>`, undefined, full);
     },
   );
 
@@ -494,25 +561,27 @@ function renderInlines(
 
   // 4b. Images and links by reference: [text][name], [name][] and [name],
   // and the same three after a "!" (SPEC.md §3.3).
-  work = renderReferences(work, assets, formAnswers, definitions, ctx, stash);
+  work = renderReferences(work, assets, formAnswers, definitions, ctx, stash, linesFrom);
 
   // 5. Inline directives: :name[content]{attrs}, :name[content], :name{attrs}
   work = work.replace(
     /(^|[^a-zA-Z0-9:]):([a-z][a-z0-9-]*)(?:\[([^\]]*)\])?(?:\{([^}\n]*)\})?/g,
-    (full, prefix: string, name: string, content?: string, rawAttrs?: string) => {
+    (full: string, prefix: string, name: string, content: string | undefined, rawAttrs: string | undefined, offset: number, whole: string) => {
       if (content === undefined && rawAttrs === undefined) {
         return full;
       }
+      const at = linesFrom(whole, offset + prefix.length);
+      const line = at[0];
       const parsedAttrs = rawAttrs ? parseAttributes(rawAttrs) : { classes: [], attrs: {} };
       if (name === 'field' || name === 'check' || name === 'choice') {
         // SPEC.md §4 "Ids"/"Attributes": a field/check/choice is an inline
         // directive too -- its own {#id}/{lang=} is checked the same as
         // any other construct's, not skipped just because this block
         // returns early below instead of falling to the generic branch.
-        checkAttrValidity(parsedAttrs, ctx);
+        checkAttrValidity(parsedAttrs, ctx, line);
         const fieldName = parsedAttrs.attrs['name'];
         if (!fieldName || !/^[a-z][a-z0-9-]*$/.test(fieldName)) {
-          ctx.errors.add('bad-field');
+          report(ctx, 'bad-field', `A ${name} needs a name of lowercase letters, digits and hyphens, starting with a letter.`, line);
           return `${prefix}${stash(
             `<span class="pmd-form-invalid" title="bad-field: missing or invalid name">[invalid :${escapeHtml(name)}]</span>`,
           )}`;
@@ -520,7 +589,7 @@ function renderInlines(
         // SPEC.md §4 "Fields": a field/check/choice directive has no
         // content of its own -- content is for the label text beside it.
         if (content !== undefined) {
-          ctx.errors.add('bad-field');
+          report(ctx, 'bad-field', `A ${name} has no content: put its label beside it.`, line);
         }
         // SPEC.md §4 "Fields": a name belongs to one field, to one check,
         // or to the choices of one group, whose values all differ.
@@ -528,20 +597,20 @@ function renderInlines(
         if (name === 'choice') {
           const choiceValueForDedup = parsedAttrs.attrs['value'];
           if (!existing) {
-            ctx.fieldNames.set(fieldName, { kind: 'choice', values: choiceValueForDedup ? new Set([choiceValueForDedup]) : new Set() });
+            ctx.fieldNames.set(fieldName, { kind: 'choice', line: line ?? null, values: choiceValueForDedup ? new Set([choiceValueForDedup]) : new Set() });
           } else if (existing.kind !== 'choice') {
-            ctx.errors.add('bad-field');
+            report(ctx, 'bad-field', `The name "${fieldName}" is already used by a ${existing.kind}.`, line);
           } else if (choiceValueForDedup) {
             if (existing.values!.has(choiceValueForDedup)) {
-              ctx.errors.add('bad-field');
+              report(ctx, 'bad-field', `The choice "${fieldName}" already has the value "${choiceValueForDedup}".`, line);
             } else {
               existing.values!.add(choiceValueForDedup);
             }
           }
         } else if (existing) {
-          ctx.errors.add('bad-field');
+          report(ctx, 'bad-field', `The name "${fieldName}" is already used by a ${existing.kind}.`, line);
         } else {
-          ctx.fieldNames.set(fieldName, { kind: name });
+          ctx.fieldNames.set(fieldName, { kind: name, line: line ?? null });
         }
         if (name === 'field') {
           const currentValue = formAnswers.get(fieldName) ?? '';
@@ -558,7 +627,7 @@ function renderInlines(
         // choice: a group of radios sharing `name`, one value per directive, at most one chosen per group.
         const choiceValue = parsedAttrs.attrs['value'];
         if (!choiceValue) {
-          ctx.errors.add('bad-field');
+          report(ctx, 'bad-field', `The choice "${fieldName}" needs a value.`, line);
           return `${prefix}${stash(
             `<span class="pmd-form-invalid" title="bad-field: choice has no value">[invalid :choice]</span>`,
           )}`;
@@ -569,14 +638,14 @@ function renderInlines(
         )}`;
       }
       if (name === 'page') {
-        checkAttrValidity(parsedAttrs, ctx);
+        checkAttrValidity(parsedAttrs, ctx, line);
         // SPEC.md §4 "Page references": a page directive has an `of`
         // attribute and no content -- literal bracket text like `:page[12]`
         // is not a label to display, it's an invalid directive. Missing
         // `of` entirely is the same rule, not a separate one: both are
         // "doesn't have exactly an `of` attribute and nothing else."
         if (content !== undefined || !parsedAttrs.attrs['of']) {
-          ctx.errors.add('bad-directive');
+          report(ctx, 'bad-directive', 'A page directive has an "of" attribute and no content.', line);
         }
         const targetId = parsedAttrs.attrs['of'] ?? '?';
         if (parsedAttrs.attrs['of']) {
@@ -584,7 +653,7 @@ function renderInlines(
           // (unknown-id) -- checked once the whole body has rendered and
           // every real id has had a chance to be seen (see the deferred
           // pass in renderPmdBodyToHtml).
-          ctx.referencedIds.add(parsedAttrs.attrs['of']);
+          ctx.referencedIds.push({ id: parsedAttrs.attrs['of'], line: line ?? null });
         }
         return `${prefix}${stash(
           `<span class="pmd-page-badge" title="Page reference">[page: ${escapeHtml(targetId)}]</span>`,
@@ -593,9 +662,9 @@ function renderInlines(
       const safeTag = SAFE_ELEMENT_NAME_RE.test(name) && !UNSAFE_DIRECTIVE_TAG_NAMES.includes(name)
         ? name
         : 'span';
-      const inner = content !== undefined ? renderInlines(content, assets, formAnswers, definitions, ctx) : '';
-      checkAttrValidity(parsedAttrs, ctx);
-      return `${prefix}${stash(`<${safeTag}${formatHtmlAttrs(parsedAttrs)}>${inner}</${safeTag}>`)}`;
+      const inner = content !== undefined ? renderInlines(content, assets, formAnswers, definitions, ctx, at) : '';
+      checkAttrValidity(parsedAttrs, ctx, line);
+      return `${prefix}${stash(`<${safeTag}${formatHtmlAttrs(parsedAttrs)}>${inner}</${safeTag}>`, undefined, full.slice(prefix.length))}`;
     },
   );
 
@@ -609,9 +678,9 @@ function renderInlines(
   // that holds it, in a line or as a block, is not valid (`raw-html`).
   work = work.replace(
     /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<![a-zA-Z][^>]*>|<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[a-zA-Z_:][-a-zA-Z0-9_.:]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/g,
-    (full: string) => {
-      ctx.errors.add('raw-html');
-      return stash(escapeHtml(full));
+    (full: string, offset: number, whole: string) => {
+      report(ctx, 'raw-html', RAW_HTML_MESSAGE, linesFrom(whole, offset)[0]);
+      return stash(escapeHtml(full), undefined, full);
     },
   );
 
@@ -657,7 +726,8 @@ function renderReferences(
   formAnswers: ReadonlyMap<string, string>,
   definitions: ReadonlyMap<string, LinkDefinition>,
   ctx: RenderContext,
-  stash: (html: string) => string,
+  stash: (html: string, source?: string, consumed?: string) => string,
+  linesFrom: (whole: string, offset: number) => readonly number[],
 ): string {
   if (definitions.size === 0) return text;
 
@@ -700,8 +770,10 @@ function renderReferences(
     const end = m.index + (secondName !== null || second === '' ? full.length : firstLength);
     out += text.slice(pos, m.index) + stash(
       bang === '!'
-        ? referencedImageHtml(content, def, assets)
-        : referencedLinkHtml(renderInlines(content, assets, formAnswers, definitions, ctx), def, ctx),
+        ? referencedImageHtml(content, def, assets, ctx)
+        : referencedLinkHtml(renderInlines(content, assets, formAnswers, definitions, ctx, linesFrom(text, m.index)), def, ctx),
+      undefined,
+      text.slice(m.index, end),
     );
     pos = end;
     bracketRe.lastIndex = end;
@@ -709,7 +781,9 @@ function renderReferences(
   return out + text.slice(pos);
 }
 
-function referencedImageHtml(alt: string, def: LinkDefinition, assets: ReadonlyMap<string, ResolvedAsset>): string {
+function referencedImageHtml(alt: string, def: LinkDefinition, assets: ReadonlyMap<string, ResolvedAsset>, ctx: RenderContext): string {
+  // The target is written in the definition, so that is the line to fix.
+  checkImageTarget(def.target, assets, ctx, def.line);
   if (!def.target.startsWith('asset:')) {
     return `<span class="pmd-blocked-image">[external image blocked: ${escapeHtml(alt)}]</span>`;
   }
@@ -722,11 +796,12 @@ function referencedImageHtml(alt: string, def: LinkDefinition, assets: ReadonlyM
 }
 
 function referencedLinkHtml(renderedLabel: string, def: LinkDefinition, ctx: RenderContext): string {
+  checkLinkTarget(def.target, ctx, def.line);
   if (!isSafeLinkTarget(def.target)) {
     return `<span class="pmd-link-text">${renderedLabel}</span>`;
   }
   if (def.target.startsWith('#')) {
-    ctx.referencedIds.add(def.target.slice(1));
+    ctx.referencedIds.push({ id: def.target.slice(1), line: def.line });
   }
   const titleAttr = def.title ? ` title="${escapeHtml(def.title)}"` : '';
   return `<a href="${escapeHtml(def.target)}"${titleAttr} rel="noopener noreferrer">${renderedLabel}</a>`;
@@ -817,18 +892,48 @@ export function renderPmdBodyToHtml(
   assets: ReadonlyMap<string, ResolvedAsset> = new Map(),
   formAnswers: ReadonlyMap<string, string> = new Map(),
 ): string {
+  const { html, ctx } = renderBody(bodyText, assets, formAnswers);
+  const linesByProblem = new Map<string, number[]>();
+  for (const problem of ctx.problems) {
+    if (ctx.shownInPlace.has(problem)) continue;
+    const text = `${problem.code}: ${problem.message}`;
+    const lines = linesByProblem.get(text) ?? [];
+    if (problem.line !== null && !lines.includes(problem.line + 1)) lines.push(problem.line + 1);
+    linesByProblem.set(text, lines);
+  }
+  const items = [...linesByProblem].map(([text, lines]) => {
+    const where = lines.length === 0 ? '' : ` (line${lines.length === 1 ? '' : 's'} ${lines.join(', ')})`;
+    return `<li>${escapeHtml(text + where)}</li>`;
+  });
+  const errorBanner = items.length > 0 ? `<div data-pmd-invalid="true"><ul class="pmd-body-errors">${items.join('')}</ul></div>` : '';
+  return sanitizeHtmlFragment(errorBanner + html);
+}
+
+/** Every reason the body is not valid that this package checks, with its line, so an editor can mark it. */
+export function getBodyProblems(
+  bodyText: string,
+  assets: ReadonlyMap<string, ResolvedAsset> = new Map(),
+  formAnswers: ReadonlyMap<string, string> = new Map(),
+): readonly BodyProblem[] {
+  return renderBody(bodyText, assets, formAnswers).ctx.problems;
+}
+
+function renderBody(
+  bodyText: string,
+  assets: ReadonlyMap<string, ResolvedAsset>,
+  formAnswers: ReadonlyMap<string, string>,
+): { readonly html: string; readonly ctx: RenderContext } {
   const ctx = newRenderContext();
   const rawLines = bodyText.replaceAll('\r', '').split('\n');
-  const { definitions, lines } = collectLinkDefinitions(rawLines, ctx.errors);
-  const html = renderBlockLines(lines, assets, formAnswers, definitions, ctx);
+  const { definitions, lines, nos } = collectLinkDefinitions(rawLines, ctx);
+  const html = renderBlockLines(lines, assets, formAnswers, definitions, ctx, nos);
 
   // A definition nothing names is not valid either (SPEC.md §4, upstream
   // c1f6f0d) -- checked only now that every reference in the body has had
   // a chance to resolve against it and record its use.
-  for (const name of definitions.keys()) {
+  for (const [name, { line }] of definitions) {
     if (!ctx.usedDefinitionNames.has(name)) {
-      ctx.errors.add('unused-definition');
-      break;
+      report(ctx, 'unused-definition', 'No link or image uses this definition.', line);
     }
   }
 
@@ -843,11 +948,11 @@ export function renderPmdBodyToHtml(
   for (const [formKey, formValue] of formAnswers) {
     const entry = ctx.fieldNames.get(formKey);
     if (!entry) {
-      ctx.errors.add('bad-form');
+      report(ctx, 'bad-form', `The form has an answer for "${formKey}", but the body has no field of that name.`, null);
     } else if (entry.kind === 'check' && formValue !== 'yes' && formValue !== 'no') {
-      ctx.errors.add('bad-form');
+      report(ctx, 'bad-form', `The answer to the check "${formKey}" must be yes or no, not "${formValue}".`, entry.line);
     } else if (entry.kind === 'choice' && !entry.values?.has(formValue)) {
-      ctx.errors.add('bad-form');
+      report(ctx, 'bad-form', `"${formValue}" is not one of the choices of "${formKey}".`, entry.line);
     }
   }
 
@@ -856,20 +961,13 @@ export function renderPmdBodyToHtml(
   // checked only now that the whole body has rendered and every real id
   // has had a chance to be seen (a link, same as a reference definition,
   // may point forward to something later in the document).
-  for (const id of ctx.referencedIds) {
+  for (const { id, line } of ctx.referencedIds) {
     if (!ctx.seenIds.has(id)) {
-      ctx.errors.add('unknown-id');
-      break;
+      report(ctx, 'unknown-id', `Nothing in the body has the id "${id}".`, line);
     }
   }
 
-  const errorBanner =
-    ctx.errors.size > 0
-      ? `<div data-pmd-invalid="true"><ul class="pmd-body-errors">${[...ctx.errors]
-          .map((code) => `<li>${escapeHtml(code)}</li>`)
-          .join('')}</ul></div>`
-      : '';
-  return sanitizeHtmlFragment(errorBanner + html);
+  return { html, ctx };
 }
 
 /**
@@ -897,18 +995,26 @@ function renderTableDirective(
   formAnswers: ReadonlyMap<string, string>,
   definitions: ReadonlyMap<string, LinkDefinition>,
   ctx: RenderContext,
+  openLine: number | undefined,
+  innerNos: readonly number[],
 ): string {
+  const lineOf = (sourceLine: number | null | undefined): number | undefined => (sourceLine == null ? openLine : innerNos[sourceLine]);
+  const reportInPlace = (errors: readonly TableError[]): void => {
+    for (const e of errors) ctx.shownInPlace.add(report(ctx, e.code, e.message, lineOf(e.sourceLine)));
+  };
   const parsed = parseTableDirective(innerLines, directiveAttrs.attrs);
-  checkAttrValidity(directiveAttrs, ctx);
+  checkAttrValidity(directiveAttrs, ctx, openLine);
   const attrHtml = formatHtmlAttrs(directiveAttrs);
 
   if (!parsed.ok) {
+    reportInPlace(parsed.errors);
     const items = parsed.errors.map((e: TableError) => `<li>${escapeHtml(e.code)}: ${escapeHtml(e.message)}</li>`).join('');
     return `<div data-pmd-directive="table" data-pmd-invalid="true"${attrHtml}><ul class="pmd-table-errors">${items}</ul></div>`;
   }
 
   const table: ParsedTable = parsed.value;
   const formulaErrors = checkTableFormulas(table);
+  reportInPlace(formulaErrors);
   const wrongValueByCell = new Map<string, string>();
   for (const e of formulaErrors) {
     if (e.code !== 'wrong-value' || e.rowIdx === undefined || e.colIdx === undefined) continue;
@@ -925,7 +1031,7 @@ function renderTableDirective(
                 const colSpan = colSpanOf(table.headerJoins, hr, hc);
                 const rowSpan = rowSpanOf(table.headerJoins, hr, hc);
                 const alignStyle = alignAttr(table.columnAlign[hc] ?? null);
-                return `<th${spanAttrs(colSpan, rowSpan)}${alignStyle}>${renderInlines(text, assets, formAnswers, definitions, ctx)}</th>`;
+                return `<th${spanAttrs(colSpan, rowSpan)}${alignStyle}>${renderInlines(text, assets, formAnswers, definitions, ctx, [lineOf(table.headerLines[hr]) ?? 0])}</th>`;
               })
               .join('')}</tr>`,
           )
@@ -944,7 +1050,7 @@ function renderTableDirective(
           const isRowHeader = colIdx < table.headerColumns;
           const tag = isRowHeader ? 'th' : 'td';
           const alignStyle = alignAttr(table.columnAlign[colIdx] ?? null);
-          return `<${tag}${spanAttrs(colSpan, rowSpan)}${alignStyle}${flagAttr}>${renderInlines(cellText, assets, formAnswers, definitions, ctx)}</${tag}>`;
+          return `<${tag}${spanAttrs(colSpan, rowSpan)}${alignStyle}${flagAttr}>${renderInlines(cellText, assets, formAnswers, definitions, ctx, [lineOf(row.sourceLine) ?? 0])}</${tag}>`;
         })
         .join('');
       // SPEC.md §4 "Ids": a structured table row is one of the construct
@@ -954,7 +1060,7 @@ function renderTableDirective(
       let idAttr = '';
       if (row.id) {
         if (ctx.seenIds.has(row.id)) {
-          ctx.errors.add('duplicate-id');
+          report(ctx, 'duplicate-id', `The id "${row.id}" is already used.`, lineOf(row.sourceLine));
         } else {
           ctx.seenIds.add(row.id);
         }
@@ -964,7 +1070,7 @@ function renderTableDirective(
     })
     .join('');
 
-  const captionHtml = table.caption ? `<p class="pmd-table-caption">${renderInlines(table.caption, assets, formAnswers, definitions, ctx)}</p>` : '';
+  const captionHtml = table.caption ? `<p class="pmd-table-caption">${renderInlines(table.caption, assets, formAnswers, definitions, ctx, [lineOf(table.captionLine) ?? 0])}</p>` : '';
   const errorBannerHtml =
     formulaErrors.length > 0
       ? `<ul class="pmd-table-errors">${formulaErrors.map((e) => `<li>${escapeHtml(e.code)}: ${escapeHtml(e.message)}</li>`).join('')}</ul>`
@@ -1052,11 +1158,14 @@ function renderBlockLines(
   formAnswers: ReadonlyMap<string, string>,
   definitions: ReadonlyMap<string, LinkDefinition>,
   ctx: RenderContext,
+  /** The body line of each of `lines`. Every block takes an unbroken run of lines, so what it holds has a slice of this. */
+  nos: readonly number[],
 ): string {
   const out: string[] = [];
   let i = 0;
 
   while (i < lines.length) {
+    const start = i;
     const rawLine = lines[i] ?? '';
     if (rawLine.trim() === '') {
       i += 1;
@@ -1090,7 +1199,7 @@ function renderBlockLines(
         i += 1;
       }
       if (i >= lines.length) {
-        ctx.errors.add('unclosed-fence');
+        report(ctx, 'unclosed-fence', `This code block has no closing ${fence} line.`, nos[start]);
       }
       i += 1;
       const langClass = info && /^[a-zA-Z0-9_-]+$/.test(info) ? ` class="language-${escapeHtml(info)}"` : '';
@@ -1123,15 +1232,15 @@ function renderBlockLines(
         i += 1;
       }
       if (name === 'table') {
-        out.push(renderTableDirective(innerLines, attrs, assets, formAnswers, definitions, ctx));
+        out.push(renderTableDirective(innerLines, attrs, assets, formAnswers, definitions, ctx, nos[start], nos.slice(start + 1)));
         continue;
       }
 
       const safeTag = SAFE_ELEMENT_NAME_RE.test(name) && !UNSAFE_DIRECTIVE_TAG_NAMES.includes(name)
         ? name
         : 'div';
-      const innerHtml = renderBlockLines(innerLines, assets, formAnswers, definitions, ctx);
-      checkAttrValidity(attrs, ctx);
+      const innerHtml = renderBlockLines(innerLines, assets, formAnswers, definitions, ctx, nos.slice(start + 1));
+      checkAttrValidity(attrs, ctx, nos[start]);
       out.push(`<${safeTag} data-pmd-directive="${escapeHtml(name)}"${formatHtmlAttrs(attrs)}>${innerHtml}</${safeTag}>`);
       continue;
     }
@@ -1147,7 +1256,7 @@ function renderBlockLines(
         const safeTag = SAFE_ELEMENT_NAME_RE.test(name) && !UNSAFE_DIRECTIVE_TAG_NAMES.includes(name)
           ? name
           : 'div';
-        checkAttrValidity(attrs, ctx);
+        checkAttrValidity(attrs, ctx, nos[start]);
         out.push(`<${safeTag} data-pmd-directive="${escapeHtml(name)}"${formatHtmlAttrs(attrs)}></${safeTag}>`);
       }
       i += 1;
@@ -1182,8 +1291,8 @@ function renderBlockLines(
       let rest = headingMatch[2] ?? '';
       rest = /^#+[ \t]*$/.test(rest) ? '' : rest.replace(/[ \t]+#+[ \t]*$/, '');
       const { text, attrs } = splitTrailingAttributes(rest);
-      checkAttrValidity(attrs, ctx);
-      out.push(`<h${level}${formatHtmlAttrs(attrs)}>${renderInlines(text, assets, formAnswers, definitions, ctx)}</h${level}>`);
+      checkAttrValidity(attrs, ctx, nos[start]);
+      out.push(`<h${level}${formatHtmlAttrs(attrs)}>${renderInlines(text, assets, formAnswers, definitions, ctx, nos.slice(start, start + 1))}</h${level}>`);
       i += 1;
       continue;
     }
@@ -1197,12 +1306,12 @@ function renderBlockLines(
     // CommonMark's specific list of block-level tag names with its own
     // "alone on the line, doesn't interrupt a paragraph" nuance for an
     // unrecognized tag like <span> -- a reasonable, simpler approximation.
-    // Flagged into ctx.errors as the document-level validity error
+    // Reported as the document-level validity error
     // section 4 calls for: "a document that holds one is not valid"
     // (`raw-html`) -- a block of HTML, or one in a line (renderInlines'
     // own step 5b), either one.
     if (/^<!--/.test(line) || /^<\?/.test(line) || /^<![a-zA-Z]/.test(line) || /^<!\[CDATA\[/.test(line) || HTML_TAG_START_RE.test(line)) {
-      ctx.errors.add('raw-html');
+      report(ctx, 'raw-html', RAW_HTML_MESSAGE, nos[start]);
       const htmlLines: string[] = [];
       const consumeUntil = (closes: (l: string) => boolean) => {
         while (i < lines.length) {
@@ -1252,7 +1361,7 @@ function renderBlockLines(
           break;
         }
       }
-      out.push(`<blockquote>${renderBlockLines(quoteLines, assets, formAnswers, definitions, ctx)}</blockquote>`);
+      out.push(`<blockquote>${renderBlockLines(quoteLines, assets, formAnswers, definitions, ctx, nos.slice(start))}</blockquote>`);
       continue;
     }
 
@@ -1278,12 +1387,16 @@ function renderBlockLines(
         // just rendered ragged with no indication anything was wrong
         // (#17, found via the pmd-rs reference implementation's own
         // invalid-sample set, which correctly rejects this case).
-        const mismatchedRow = [...headerRows, ...bodyRows].find(
-          (row) => splitTableRow(row).cells.length !== delimiterCellCount,
-        );
+        const isMismatched = (row: string): boolean => splitTableRow(row).cells.length !== delimiterCellCount;
+        const mismatchedRow = tableLines.find(isMismatched);
 
         if (mismatchedRow !== undefined) {
           const actual = splitTableRow(mismatchedRow).cells.length;
+          tableLines.forEach((row, idx) => {
+            if (!isMismatched(row)) return;
+            const message = `This row has ${splitTableRow(row).cells.length} cells, but the delimiter row has ${delimiterCellCount}.`;
+            ctx.shownInPlace.add(report(ctx, 'bad-table', message, nos[start + idx]));
+          });
           out.push(
             `<div data-pmd-invalid="true"><ul class="pmd-table-errors">` +
               `<li>${escapeHtml('bad-table')}: ${escapeHtml(
@@ -1295,16 +1408,17 @@ function renderBlockLines(
         }
 
         const thead = headerRows
-          .map((row) => {
+          .map((row, idx) => {
             const { cells } = splitTableRow(row);
-            return `<tr>${cells.map((c) => `<th>${renderInlines(c, assets, formAnswers, definitions, ctx)}</th>`).join('')}</tr>`;
+            return `<tr>${cells.map((c) => `<th>${renderInlines(c, assets, formAnswers, definitions, ctx, nos.slice(start + idx, start + idx + 1))}</th>`).join('')}</tr>`;
           })
           .join('');
         const tbody = bodyRows
-          .map((row) => {
+          .map((row, idx) => {
+            const rowNos = nos.slice(start + delimRelIdx + 1 + idx, start + delimRelIdx + 2 + idx);
             const { cells, rowAttrs } = splitTableRow(row);
-            checkAttrValidity(rowAttrs, ctx);
-            return `<tr${formatHtmlAttrs(rowAttrs)}>${cells.map((c) => `<td>${renderInlines(c, assets, formAnswers, definitions, ctx)}</td>`).join('')}</tr>`;
+            checkAttrValidity(rowAttrs, ctx, rowNos[0]);
+            return `<tr${formatHtmlAttrs(rowAttrs)}>${cells.map((c) => `<td>${renderInlines(c, assets, formAnswers, definitions, ctx, rowNos)}</td>`).join('')}</tr>`;
           })
           .join('');
         out.push(`<table><thead>${thead}</thead><tbody>${tbody}</tbody></table>`);
@@ -1325,6 +1439,7 @@ function renderBlockLines(
       const items: string[] = [];
 
       while (i < lines.length) {
+        let firstItemLine = i;
         const curView = blockStartView(lines[i] ?? '');
         const head = ordered ? ORDERED_MARKER_RE.exec(curView) : BULLET_MARKER_RE.exec(curView);
         if (!head) break;
@@ -1342,6 +1457,7 @@ function renderBlockLines(
         let itemHasOpenParagraph: boolean;
         if (spacesAfter === undefined || firstContent === undefined || firstContent === '') {
           contentStartCol = markerWidth + 1;
+          firstItemLine = i + 1;
           itemHasOpenParagraph = false;
         } else {
           contentStartCol = markerWidth + Math.min(spacesAfter.length, 4);
@@ -1380,7 +1496,7 @@ function renderBlockLines(
           }
           break;
         }
-        items.push(`<li>${renderBlockLines(itemLines, assets, formAnswers, definitions, ctx)}</li>`);
+        items.push(`<li>${renderBlockLines(itemLines, assets, formAnswers, definitions, ctx, nos.slice(firstItemLine))}</li>`);
       }
       out.push(`<${listTag}>${items.join('')}</${listTag}>`);
       continue;
@@ -1401,12 +1517,12 @@ function renderBlockLines(
     if (setextMatch) {
       const level = setextMatch[1]!.startsWith('=') ? 1 : 2;
       const { text, attrs } = splitTrailingAttributes(paraLines.join(' '));
-      checkAttrValidity(attrs, ctx);
-      out.push(`<h${level}${formatHtmlAttrs(attrs)}>${renderInlines(text, assets, formAnswers, definitions, ctx)}</h${level}>`);
+      checkAttrValidity(attrs, ctx, nos[start]);
+      out.push(`<h${level}${formatHtmlAttrs(attrs)}>${renderInlines(text, assets, formAnswers, definitions, ctx, nos.slice(start, start + 1))}</h${level}>`);
       i += 1;
       continue;
     }
-    out.push(`<p>${renderInlines(paraLines.join('\n'), assets, formAnswers, definitions, ctx)}</p>`);
+    out.push(`<p>${renderInlines(paraLines.join('\n'), assets, formAnswers, definitions, ctx, nos.slice(start, i))}</p>`);
   }
 
   return out.join('\n');

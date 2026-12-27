@@ -20,7 +20,7 @@
 
 import { Result } from '../ast/types.js';
 import { blockStartView, parseAttributes, ROW_ATTR_BLOCK_RE } from '../render/markdown.js';
-import { checkTableFormulas, parseTableDirective, resolveTableFormulas, type ResolvedFormulaCell, type TableErrorCode } from './parse.js';
+import { checkTableFormulas, parseTableDirective, resolveTableFormulas, type ResolvedFormulaCell } from './parse.js';
 
 interface TableBlock {
   /** 0-based index into `bodyText`'s own lines of the block's `::: table {...}` opening line. */
@@ -101,29 +101,6 @@ function resolveBlockMismatches(openLine: string, innerLines: readonly string[])
   return resolved.cells
     .filter((c) => c.expected !== (parsed.value.rows[c.rowIdx]?.cells[c.colIdx] ?? ''))
     .map((c) => ({ ...c, sourceLine: parsed.value.rows[c.rowIdx]!.sourceLine }));
-}
-
-export interface BodyTableError {
-  /** 0-based index of a line of the body text. An error about a table as a whole is on the line that opens it. */
-  readonly line: number;
-  readonly code: TableErrorCode;
-  readonly message: string;
-}
-
-/** Every error of every `::: table` block in `bodyText`, with the line it is on, so an editor can mark it. */
-export function getBodyTableErrors(bodyText: string): BodyTableError[] {
-  const lines = bodyText.split('\n');
-  return findTableBlocks(lines).flatMap((block) => {
-    const openMatch = TABLE_OPEN_RE.exec(lines[block.startLine] ?? '');
-    const directiveAttrs = openMatch?.[2] ? parseAttributes(openMatch[2]).attrs : {};
-    const parsed = parseTableDirective(block.innerLines, directiveAttrs);
-    const errors = parsed.ok ? checkTableFormulas(parsed.value) : parsed.errors;
-    return errors.map(({ code, message, sourceLine }) => ({
-      line: sourceLine === undefined ? block.startLine : block.startLine + 1 + sourceLine,
-      code,
-      message,
-    }));
-  });
 }
 
 export interface BodyFormulaMismatch {
