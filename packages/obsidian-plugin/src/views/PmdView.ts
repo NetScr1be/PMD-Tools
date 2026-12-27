@@ -231,7 +231,12 @@ export class PmdView extends TextFileView {
         const banner = root.createDiv({ cls: 'pmd-recalculate-banner' });
         banner.createSpan({ text: 'Some calculated values in this document are out of date.' });
         const actions = banner.createDiv({ cls: 'pmd-recalculate-actions' });
-        const btn = actions.createEl('button', { text: 'Recalculate' });
+        // mod-cta: Obsidian's own call-to-action button style
+        // (var(--interactive-accent)/var(--text-on-accent)) -- real bug
+        // seen on a phone (Android, dark theme, 0.1.11) with a plain
+        // button: its default color was nearly indistinguishable from
+        // the banner's own background in both themes.
+        const btn = actions.createEl('button', { text: 'Recalculate', cls: 'mod-cta' });
         btn.addEventListener('click', () => this.recalculateFormulas());
         actions.createSpan({ cls: 'pmd-recalculate-hint', text: 'Recalculate updates every formula.' });
       }

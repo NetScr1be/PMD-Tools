@@ -52,6 +52,9 @@ export interface JoinOwner {
   readonly ownerCol: number;
 }
 
+/** A physical column's alignment, read from its own cell in the delimiter row (`:--`/`--:`/`:-:`/`--`). `null` means no colon was given -- no explicit alignment, not "left" (SPEC.md §3.1/CommonMark both leave this to the renderer's own default). */
+export type ColumnAlign = 'left' | 'center' | 'right' | null;
+
 export interface ParsedTable {
   readonly columns: ColumnSpec[];
   /** Every row before the delimiter row, in file order. Empty if the table has none. */
@@ -64,6 +67,8 @@ export interface ParsedTable {
   readonly headerJoins: ReadonlyMap<string, JoinOwner>;
   /** Keyed `"row:col"` (0-based, within `rows`). */
   readonly bodyJoins: ReadonlyMap<string, JoinOwner>;
+  /** One entry per physical column, read from the delimiter row, in column order. */
+  readonly columnAlign: readonly ColumnAlign[];
 }
 
 /**
@@ -253,6 +258,19 @@ export function parseTableDirective(
   const headerRows = headerLineIdx.map((j) => splitTableRow(remainingLines[j]!).cells);
   const headerJoins = resolveJoins(headerRows, errors);
 
+  // Real bug found 2026-12-27: `isTableDelimiterLine` only ever located the
+  // delimiter row -- nothing read the alignment colons (`:--`/`--:`/`:-:`)
+  // out of it, so every column rendered without a text-align, in effect
+  // always left-aligned regardless of what the delimiter row said.
+  const columnAlign: ColumnAlign[] = splitTableRow(remainingLines[delimiterIdx]!).cells.map((cell) => {
+    const left = cell.startsWith(':');
+    const right = cell.endsWith(':');
+    if (left && right) return 'center';
+    if (right) return 'right';
+    if (left) return 'left';
+    return null;
+  });
+
   const bodyRowLines = tableLineIdx.filter((j) => j > delimiterIdx);
   const rows: TableDataRow[] = bodyRowLines.map((j) => {
     const { cells, rowAttrs } = splitTableRow(remainingLines[j]!);
@@ -353,7 +371,7 @@ export function parseTableDirective(
   if (errors.length > 0) {
     return { ok: false, errors };
   }
-  return { ok: true, value: { columns, headerRows, headerColumns, rows, caption, headerJoins, bodyJoins } };
+  return { ok: true, value: { columns, headerRows, headerColumns, rows, caption, headerJoins, bodyJoins, columnAlign } };
 }
 
 /** Builds a FormulaTableModel backed by a ParsedTable's exact cell values. */

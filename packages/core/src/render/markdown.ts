@@ -7,7 +7,7 @@
 
 import { resolveAssets, type ResolvedAsset } from '../assets/resolver.js';
 import type { PmdDocument, PmdWarningCode } from '../ast/types.js';
-import { checkTableFormulas, colSpanOf, parseTableDirective, rowSpanOf, type ParsedTable, type TableError } from '../table/parse.js';
+import { checkTableFormulas, colSpanOf, parseTableDirective, rowSpanOf, type ColumnAlign, type ParsedTable, type TableError } from '../table/parse.js';
 
 export interface ParsedAttributes {
   readonly id?: string;
@@ -881,6 +881,11 @@ function spanAttrs(colSpan: number, rowSpan: number): string {
   return c + r;
 }
 
+/** `style="text-align: ..."` for a physical column's own delimiter-row alignment, or nothing for a column the delimiter row left unmarked (SPEC.md §3.1/CommonMark: no explicit alignment, not "left"). */
+function alignAttr(align: ColumnAlign): string {
+  return align === null ? '' : ` style="text-align: ${align}"`;
+}
+
 function renderTableDirective(
   innerLines: readonly string[],
   directiveAttrs: ParsedAttributes,
@@ -915,7 +920,8 @@ function renderTableDirective(
                 if (table.headerJoins.has(`${hr}:${hc}`)) return '';
                 const colSpan = colSpanOf(table.headerJoins, hr, hc);
                 const rowSpan = rowSpanOf(table.headerJoins, hr, hc);
-                return `<th${spanAttrs(colSpan, rowSpan)}>${renderInlines(text, assets, formAnswers, definitions, ctx)}</th>`;
+                const alignStyle = alignAttr(table.columnAlign[hc] ?? null);
+                return `<th${spanAttrs(colSpan, rowSpan)}${alignStyle}>${renderInlines(text, assets, formAnswers, definitions, ctx)}</th>`;
               })
               .join('')}</tr>`,
           )
@@ -936,7 +942,8 @@ function renderTableDirective(
           const flagAttr = flagged ? ` data-pmd-wrong-value="true" title="${escapeHtml(flagged)}"` : '';
           const isRowHeader = colIdx < table.headerColumns;
           const tag = isRowHeader ? 'th' : 'td';
-          return `<${tag}${spanAttrs(colSpan, rowSpan)}${flagAttr}>${renderInlines(cellText, assets, formAnswers, definitions, ctx)}</${tag}>`;
+          const alignStyle = alignAttr(table.columnAlign[colIdx] ?? null);
+          return `<${tag}${spanAttrs(colSpan, rowSpan)}${alignStyle}${flagAttr}>${renderInlines(cellText, assets, formAnswers, definitions, ctx)}</${tag}>`;
         })
         .join('');
       // SPEC.md §4 "Ids": a structured table row is one of the construct
