@@ -452,7 +452,7 @@ export function parseDocument(input: string | Uint8Array): Result<PmdDocument, P
     // Per REQ-CORE-05: an unhandled/malformed section MUST NOT crash the
     // whole document. A %PMD:form section is now genuinely parsed (see
     // parseFormLines below), but a real document written before that was
-    // true (samples/pmd-protocol-tour.pmd's own placeholder JSON content,
+    // true (the first tour document's placeholder JSON content,
     // confirmed live) doesn't conform to the real "name: value" format --
     // that's a malformed *section*, not an invalid *document*: fall back
     // to opaque/preserved for just this section rather than failing the
