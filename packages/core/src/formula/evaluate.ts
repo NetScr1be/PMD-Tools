@@ -26,11 +26,11 @@ import type { FormulaNode } from './grammar.js';
  */
 export interface FormulaTableModel {
   /** Numeric value of a cell (by column name, 0-based data-row index), or `null` if empty/non-numeric. */
-  getCellValue(columnName: string, rowIndex: number): Rational | null;
+  getCellValue: (columnName: string, rowIndex: number) => Rational | null;
   /** 0-based data-row index of the row with this `name`, or `null` if no such named row exists. */
-  getRowIndexByName(rowName: string): number | null;
+  getRowIndexByName: (rowName: string) => number | null;
   /** Whether a column with this name exists in the table. */
-  hasColumn(columnName: string): boolean;
+  hasColumn: (columnName: string) => boolean;
   /** Total number of data rows (rows below the delimiter row), excluding header rows. */
   readonly rowCount: number;
   /** 0-based indices of rows that carry their own row-level formula (for `above`'s boundary rule). */

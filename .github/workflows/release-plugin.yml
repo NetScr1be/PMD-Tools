@@ -52,12 +52,15 @@ jobs:
       # Obsidian's own plugin-review pipeline flagged this: main.js and
       # styles.css had no cryptographic proof they were actually built
       # from this repository's source. Attest them before attaching to
-      # the release.
-      - name: Attest build provenance for main.js and styles.css
+      # the release. manifest.json added per #36 -- it ships in the
+      # release too (see the "Create GitHub Release" step below) and
+      # Obsidian's release guide now documents attesting all three.
+      - name: Attest build provenance for main.js, manifest.json and styles.css
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
             packages/obsidian-plugin/main.js
+            packages/obsidian-plugin/manifest.json
             packages/obsidian-plugin/styles.css
 
       - name: Create GitHub Release with Obsidian plugin artifacts
