@@ -38,6 +38,12 @@ export {
 } from './assets/resolver.js';
 
 export {
+  embedFonts,
+  type EmbeddableFontFace,
+  type EmbeddableFontSet,
+} from './assets/fonts.js';
+
+export {
   createAlphaAuthSlot,
   NoOpAuthProvider,
   type AuthSlot,

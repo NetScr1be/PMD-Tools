@@ -18,6 +18,9 @@ await esbuild.build({
   target: 'es2022',
   sourcemap: false,
   minify: false,
+  // Obsidian installs only main.js, manifest.json and styles.css, so the
+  // starter fonts have to be inside main.js.
+  loader: { '.ttf': 'base64' },
   // Obsidian provides all of these as globals at runtime (same convention
   // the official obsidian-sample-plugin uses, confirmed against
   // references/obsidian-sample-plugin/esbuild.config.mjs) -- externalizing
