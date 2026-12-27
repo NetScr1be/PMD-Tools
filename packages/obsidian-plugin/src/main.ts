@@ -16,22 +16,11 @@ import { Menu, Plugin, TAbstractFile, TFolder, normalizePath } from 'obsidian';
 // The shipped main.js is unaffected either way -- esbuild already bundles
 // @pmd-tools/core's source into it (it's not in the `external` list).
 import { createLogger } from '../../core/src/index.js';
+import { buildInitialPmdContent } from './newNote.js';
 import { PmdSettingTab } from './PmdSettingTab.js';
+import { DEFAULT_SETTINGS, readSettings, type PmdSettings } from './settings.js';
+import { STARTER_FONTS } from './starterFonts.js';
 import { PMD_VIEW_TYPE, PmdView } from './views/PmdView.js';
-
-function buildInitialPmdContent(title: string): string {
-  return [
-    '%PMD-0.1',
-    '%PMD:meta',
-    `title: ${title}`,
-    '%PMD:body',
-    `# ${title}`,
-    '',
-    'Start writing here.',
-    '%PMD:end',
-    '',
-  ].join('\n');
-}
 
 /**
  * Portable Markdown Obsidian Plugin class (`REQ-OBS-01`).
@@ -49,7 +38,10 @@ export default class PortableMarkdownPlugin extends Plugin {
   // kind of stale version string Obsidian's plugin review scan flags).
   private readonly logger = createLogger('obsidian-plugin', `v${this.manifest.version}`);
 
+  public override settings: PmdSettings = { ...DEFAULT_SETTINGS };
+
   public override async onload(): Promise<void> {
+    this.settings = readSettings(await this.loadData());
     this.registerView(PMD_VIEW_TYPE, (leaf) => new PmdView(leaf, this.manifest.version));
     this.registerExtensions(['pmd'], PMD_VIEW_TYPE);
     this.addSettingTab(new PmdSettingTab(this.app, this));
@@ -99,6 +91,10 @@ export default class PortableMarkdownPlugin extends Plugin {
     this.logger.info('Portable Markdown plugin unloaded');
   }
 
+  public async saveSettings(): Promise<void> {
+    await this.saveData(this.settings);
+  }
+
   private async createNewPmdNote(folderPath: string): Promise<void> {
     const normalizedFolder =
       folderPath === '/' || folderPath === '' ? '' : normalizePath(folderPath);
@@ -119,10 +115,15 @@ export default class PortableMarkdownPlugin extends Plugin {
       ? normalizePath(`${normalizedFolder}/${candidateName}`)
       : normalizePath(candidateName);
     const title = candidateName.replace(/\.pmd$/i, '');
-    const createdFile = await this.app.vault.create(
-      filePath,
-      buildInitialPmdContent(title),
+    const content = await buildInitialPmdContent(
+      title,
+      this.settings.embedFontsInNewNotes ? STARTER_FONTS : null,
     );
+    if (!content.ok) {
+      this.logger.error(`New note not created: ${content.error.code}`);
+      return;
+    }
+    const createdFile = await this.app.vault.create(filePath, content.value);
     await this.app.workspace.getLeaf(false).openFile(createdFile);
   }
 }

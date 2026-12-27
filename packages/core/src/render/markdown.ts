@@ -1408,7 +1408,8 @@ function renderBlockLines(
 /**
  * Prepares `%PMD:style` CSS for safe Shadow DOM injection in Alpha Basic Layout Preview.
  *
- * @Purpose Strips `@page` / `@font-face` / `@import` blocks and resolves `asset:<id>` references.
+ * @Purpose Strips `@page` / `@font-face` / `@import` blocks, points `body` rules at the preview's body
+ * element, and resolves `asset:<id>` references.
  * @Invariants Blocks `expression(...)` and `javascript:` URLs; safe for Shadow DOM `<style>` tags.
  * @Parameters `rawStyle` Raw `%PMD:style` CSS string; `assets` Resolved document asset map.
  * @FailureModes None.
@@ -1424,6 +1425,12 @@ export function preparePreviewStylesheet(
 
   // Strip balanced @page blocks (which contain nested @bottom-center etc.).
   css = stripAtRuleBlocks(css, '@page');
+
+  // A shadow root has no <body>, so a `body` rule would match nothing and the
+  // document's own font, size and line height would be ignored.
+  css = css.replace(/[^{};]+(?=\{)/g, (selector) =>
+    selector.replace(/(^|[\s,>+~(])body(?![\w-])/gi, '$1.pmd-preview-body'),
+  );
 
   // Neutralize potentially unsafe CSS values.
   css = css.replace(/expression\s*\(/gi, 'invalid-expression(');
@@ -1622,9 +1629,11 @@ export function buildShadowPreviewContent(
   const previewCss = styleCss ? preparePreviewStylesheet(styleCss, assets) : '';
   const bodyHtml = renderPmdBodyToHtml(bodyText, assets, formAnswers);
 
+  // The <style> sits inside the root <div> because an HTML parser moves a
+  // leading <style> into <head>, and the PWA inserts only the parsed <body>.
   const html = [
-    `<style>${BASE_SHADOW_PREVIEW_CSS}\n${previewCss}</style>`,
     '<div class="pmd-preview-root">',
+    `<style>${BASE_SHADOW_PREVIEW_CSS}\n${previewCss}</style>`,
     pillsHtml ? `<div class="pmd-preview-pills">${pillsHtml}</div>` : '',
     metaEntries.length > 0
       ? `<header class="pmd-meta-card">${titleEntry ? `<h2 class="pmd-meta-title">${escapeHtml(titleEntry.value)}</h2>` : ''}<div class="pmd-meta-grid">${otherMeta}</div></header>`

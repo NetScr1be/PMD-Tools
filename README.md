@@ -19,7 +19,7 @@ Found a bug, have a question, or want to suggest something? Genuinely welcome, n
 ## Obsidian Plugin Usage
 
 1. Enable **Portable Markdown** in Obsidian under **Settings -> Community plugins**.
-2. Create notes using **Create new PMD note** (`create-new-pmd-note`) from the Command Palette, or right-click the File Explorer background to select **New PMD note**.
+2. Create notes using **Create new PMD note** (`create-new-pmd-note`) from the Command Palette, or right-click the File Explorer background to select **New PMD note**. New notes include their own fonts, so they look the same on every device; to keep notes small instead, turn off **Embed fonts in new notes** in the plugin's settings.
 3. Switch between **Author**, **Basic Preview**, and **Raw Container** modes inside `PmdView`.
 
 ## PWA Editor Usage
