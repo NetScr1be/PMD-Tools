@@ -88,6 +88,31 @@ describe('getBodyFormulaMismatches / recalculateBodyText (PMD-Tools#22)', () => 
     expect(getBodyFormulaMismatches(result.value)).toHaveLength(0);
   });
 
+  it('a later formula in a chain reads the earlier one\'s rounded (stored) value, not its unrounded intermediate result', () => {
+    const body = [
+      '::: table',
+      ':: column {name=qty type=number}',
+      ':: column {name=price type=number decimals=2}',
+      ':: column {name=unit type=number decimals=2 is="price * 0.5"}',
+      ':: column {name=total type=number decimals=2 is="qty * unit"}',
+      '',
+      '| Qty | Price | Half price | Total |',
+      '|--:|--:|--:|--:|',
+      '| 2 | 10.05 | 1.00 | 2.00 |',
+      ':::',
+      '',
+    ].join('\n');
+
+    const result = recalculateBodyText(body);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // unit = round(10.05 * 0.5, 2) = 5.03 (not the unrounded 5.025); total
+    // reads that STORED 5.03, so total = round(2 * 5.03, 2) = 10.06, not
+    // round(2 * 5.025, 2) = 10.05.
+    expect(result.value).toContain('| 2 | 10.05 | 5.03 | 10.06 |');
+    expect(getBodyFormulaMismatches(result.value)).toHaveLength(0);
+  });
+
   it('formulas that refer to each other in a circle stop with an error and change nothing', () => {
     const body = [
       '::: table',

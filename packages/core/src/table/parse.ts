@@ -562,7 +562,13 @@ export function resolveTableFormulas(table: ParsedTable): ResolveTableFormulasRe
       const { cell, ast } = parsedByKey.get(key)!;
       const model = withOverlay(baseModel, overlay);
       const evalResult = evaluateFormula(ast, { model, kind: cell.kind, checkedColumn: cell.colName, checkedRow: cell.rowIdx });
-      if (evalResult.ok) overlay.set(`${cell.rowIdx}:${cell.colName}`, evalResult.value);
+      if (evalResult.ok) {
+        // SPEC.md §3.5: "A formula reads the numbers as the cells hold
+        // them" -- round to the column's own decimals before a later
+        // formula in the chain reads this cell, not the unrounded result.
+        const text = evalResult.value === null ? '' : formatFixed(evalResult.value, cell.decimals);
+        if (text !== null) overlay.set(`${cell.rowIdx}:${cell.colName}`, parseNumberCellExact(text, cell.decimals));
+      }
       remaining.delete(key);
       progressed = true;
     }
