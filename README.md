@@ -22,6 +22,15 @@ A `.pmd` file is one plain-text file that holds a whole document: its text, tabl
 
 > **Early-stage project.** Both the [Portable Markdown spec](https://github.com/portable-markdown/spec) and this plugin's code are under active, frequent development. Please update to the latest plugin version before filing an issue -- it may already be fixed.
 
+## How it compares
+
+- **PDF:** a PDF is for the finished copy. A .pmd is the copy you keep editing. PMD-Tools doesn't export PDF yet; the separate pmd-rs tool does.
+- **Markdown:** headings, lists and links are written the same way. PMD adds forms, tables that calculate, and pictures and fonts inside the file.
+- **HTML:** use HTML when text should reflow to fit the screen. PMD is meant for documents where "page 3, line 12" is the same words for every reader.
+- **Typst and LaTeX:** better for math and bibliographies. PMD 0.1 treats math like `$x^2$` as plain text.
+
+Adapted from [portablemarkdown.com](https://portablemarkdown.com/).
+
 ## Feedback & Issues
 
 Found a bug, have a question, or want to suggest something? Genuinely welcome, not an imposition -- real usage is how an early-stage project like this gets better.
