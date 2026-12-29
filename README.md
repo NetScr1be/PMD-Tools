@@ -27,7 +27,7 @@ A `.pmd` file is one plain-text file that holds a whole document: its text, tabl
 - **PDF:** a PDF is for the finished copy. A .pmd is the copy you keep editing. PMD-Tools doesn't export PDF yet; the separate pmd-rs tool does.
 - **Markdown:** headings, lists and links are written the same way. PMD adds forms, tables that calculate, and pictures and fonts inside the file.
 - **HTML:** use HTML when text should reflow to fit the screen. PMD is meant for documents where "page 3, line 12" is the same words for every reader.
-- **Typst and LaTeX:** better for math and bibliographies. PMD 0.1 treats math like $x^2$ as plain text.
+- **Typst and LaTeX:** better for math and bibliographies. PMD 0.1 treats math like `$x^2$` as plain text.
 
 Adapted from [portablemarkdown.com](https://portablemarkdown.com/).
 
